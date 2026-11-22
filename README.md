@@ -38,13 +38,13 @@ sudo BPFTRACE_KERNEL_SOURCE="$HDR_DIR" bpftrace -c ./watchdog \
 addr2line -e ./watchdog -f -C 0x4013bb
 ```
 ## 當前開發進展 (W9–W16 Roadmap)
-[x] 環境驗證 (POC)：打通 WSL2/Linux 核心 eBPF 追蹤，成功擷取 watchdog 的 Syscall 與 ustack，並透過 addr2line 驗證原始碼行號還原。
-[ ] 第一階段 (W9–W11)：
-  [ ] 建置正式版 eBPF 追蹤器（Python BCC / libbpf），實作兩階段（初始化 vs 常態執行）狀態切分。
-  [ ] 實作自動記憶體映射解析（/proc/<pid>/maps）與 DWARF 符號還原，建立 Syscall 關聯樹。
-[ ] 第二階段 (W12–W13)：
-  [ ] 完成 Docker JSON 與 libseccomp C 規則導出器。
-  [ ] 撰寫攻擊探針（execve 執行 Shell、未授權連線、ptrace 窺探）並完成自動化攔截驗證。
-[ ] 第三階段 (W14–W16)：
-  [ ] 完成基準程式（減少 $\ge 40\%$ 非必要白名單）與容器化 AI Agent 評測沙盒整合測試。
-  [ ] 撰寫期末專題報告與 Demo 簡報。
+### [x] 環境驗證 (POC)：打通 WSL2/Linux 核心 eBPF 追蹤，成功擷取 watchdog 的 Syscall 與 ustack，並透過 addr2line 驗證原始碼行號還原。
+### [ ] 第一階段 (W9–W11)：
+#### [ ] 建置正式版 eBPF 追蹤器（Python BCC / libbpf），實作兩階段（初始化 vs 常態執行）狀態切分。
+#### [ ] 實作自動記憶體映射解析（/proc/<pid>/maps）與 DWARF 符號還原，建立 Syscall 關聯樹。
+### [ ] 第二階段 (W12–W13)：
+#### [ ] 完成 Docker JSON 與 libseccomp C 規則導出器。
+#### [ ] 撰寫攻擊探針（execve 執行 Shell、未授權連線、ptrace 窺探）並完成自動化攔截驗證。
+### [ ] 第三階段 (W14–W16)：
+#### [ ] 完成基準程式（減少 $\ge 40\%$ 非必要白名單）與容器化 AI Agent 評測沙盒整合測試。
+#### [ ] 撰寫期末專題報告與 Demo 簡報。
