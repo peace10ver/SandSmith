@@ -83,6 +83,11 @@ def build_docker_seccomp_profile(
     }
 
 
+def _sanitize_c_comment(text: str) -> str:
+    """Prevent comment breakout or multi-line injection in generated C headers."""
+    return text.replace("*/", "* /").replace("\r", " ").replace("\n", " ")
+
+
 def render_libseccomp_c(
     arch: str,
     allowed_syscalls: List[Tuple[int, str]],
@@ -96,12 +101,16 @@ def render_libseccomp_c(
         for sid, name in allowed_syscalls
     ]
     rules_block = "\n".join(rule_lines)
+    safe_binary = _sanitize_c_comment(source_binary)
+    safe_trace = _sanitize_c_comment(source_trace)
+    safe_arch = _sanitize_c_comment(arch)
+    safe_phase = _sanitize_c_comment(phase)
 
     return f"""/*
- * SandSmith Auto-Generated libseccomp Policy ({phase} phase)
- * Target binary : {source_binary}
- * Source trace  : {source_trace}
- * Architecture  : {arch}
+ * SandSmith Auto-Generated libseccomp Policy ({safe_phase} phase)
+ * Target binary : {safe_binary}
+ * Source trace  : {safe_trace}
+ * Architecture  : {safe_arch}
  * Allowed count : {len(allowed_syscalls)} syscalls
  *
  * Link with a program/probe:

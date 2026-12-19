@@ -1,10 +1,10 @@
 {
   "schema_version": "1.0.0",
-  "recorded_at": "2026-12-19T08:09:21Z",
+  "recorded_at": "2026-12-19T08:47:50Z",
   "arch": "x86_64",
   "kernel_release": "6.18.58.1-microsoft-standard-WSL2",
   "binary_path": "/home/justin/SandSmith/targets/watchdog/watchdog",
-  "pid": 110170,
+  "pid": 327009,
   "transition_func": "enter_runtime_phase",
   "uprobe_attached": true,
   "duration_sec": 5.0,
@@ -17,22 +17,22 @@
       "pathname": "/home/justin/SandSmith/targets/watchdog/watchdog"
     },
     {
-      "start": "0x784729828000",
-      "end": "0x7847299bd000",
+      "start": "0x7c4715c28000",
+      "end": "0x7c4715dbd000",
       "offset": "0x28000",
       "perms": "r-xp",
       "pathname": "/usr/lib/x86_64-linux-gnu/libc.so.6"
     },
     {
-      "start": "0x784729b12000",
-      "end": "0x784729b14000",
+      "start": "0x7c4715e6c000",
+      "end": "0x7c4715e6e000",
       "offset": "0x0",
       "perms": "r-xp",
       "pathname": "[vdso]"
     },
     {
-      "start": "0x784729b16000",
-      "end": "0x784729b40000",
+      "start": "0x7c4715e70000",
+      "end": "0x7c4715e9a000",
       "offset": "0x2000",
       "perms": "r-xp",
       "pathname": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"
@@ -51,9 +51,9 @@
       "syscall_id": 0,
       "count": 1,
       "user_stack": [
-        "0x784729914932",
+        "0x7c4715d14932",
         "0x4013e5",
-        "0x784729829d90"
+        "0x7c4715c29d90"
       ]
     },
     {
@@ -61,8 +61,8 @@
       "syscall_id": 0,
       "count": 1,
       "user_stack": [
-        "0x784729b3ab68",
-        "0x784729b1e9c5"
+        "0x7c4715e94b68",
+        "0x7c4715e789c5"
       ]
     },
     {
@@ -70,7 +70,7 @@
       "syscall_id": 1,
       "count": 1,
       "user_stack": [
-        "0x7847299149d7",
+        "0x7c4715d149d7",
         "0x6e69747261747320"
       ]
     },
@@ -79,9 +79,9 @@
       "syscall_id": 3,
       "count": 1,
       "user_stack": [
-        "0x7847299150b7",
+        "0x7c4715d150b7",
         "0x4013e5",
-        "0x784729829d90"
+        "0x7c4715c29d90"
       ]
     },
     {
@@ -89,7 +89,7 @@
       "syscall_id": 3,
       "count": 1,
       "user_stack": [
-        "0x784729b3a9db"
+        "0x7c4715e949db"
       ]
     },
     {
@@ -97,8 +97,8 @@
       "syscall_id": 3,
       "count": 1,
       "user_stack": [
-        "0x784729b3a9db",
-        "0x784729b1e601"
+        "0x7c4715e949db",
+        "0x7c4715e78601"
       ]
     },
     {
@@ -106,8 +106,8 @@
       "syscall_id": 9,
       "count": 5,
       "user_stack": [
-        "0x784729b3acb7",
-        "0x784729b1e601"
+        "0x7c4715e94cb7",
+        "0x7c4715e78601"
       ]
     },
     {
@@ -115,7 +115,7 @@
       "syscall_id": 9,
       "count": 3,
       "user_stack": [
-        "0x784729b3acb7"
+        "0x7c4715e94cb7"
       ]
     },
     {
@@ -123,9 +123,9 @@
       "syscall_id": 10,
       "count": 2,
       "user_stack": [
-        "0x784729b3ad2b",
-        "0x784729b37a63",
-        "0x784729b3383c",
+        "0x7c4715e94d2b",
+        "0x7c4715e91a63",
+        "0x7c4715e8d83c",
         "0x40"
       ]
     },
@@ -134,8 +134,8 @@
       "syscall_id": 10,
       "count": 1,
       "user_stack": [
-        "0x784729b3ad2b",
-        "0x784729b1e601"
+        "0x7c4715e94d2b",
+        "0x7c4715e78601"
       ]
     },
     {
@@ -143,9 +143,9 @@
       "syscall_id": 10,
       "count": 1,
       "user_stack": [
-        "0x784729b3ad2b",
-        "0x784729b38210",
-        "0x784729b3383c",
+        "0x7c4715e94d2b",
+        "0x7c4715e92210",
+        "0x7c4715e8d83c",
         "0x40"
       ]
     },
@@ -154,8 +154,8 @@
       "syscall_id": 11,
       "count": 1,
       "user_stack": [
-        "0x784729b3acfb",
-        "0x784729b3383c",
+        "0x7c4715e94cfb",
+        "0x7c4715e8d83c",
         "0x40"
       ]
     },
@@ -164,7 +164,7 @@
       "syscall_id": 12,
       "count": 2,
       "user_stack": [
-        "0x78472991a97b"
+        "0x7c4715d1a97b"
       ]
     },
     {
@@ -172,7 +172,7 @@
       "syscall_id": 12,
       "count": 1,
       "user_stack": [
-        "0x784729b39a8b"
+        "0x7c4715e93a8b"
       ]
     },
     {
@@ -180,8 +180,8 @@
       "syscall_id": 17,
       "count": 3,
       "user_stack": [
-        "0x784729b3ab9e",
-        "0x784729b1e9c5"
+        "0x7c4715e94b9e",
+        "0x7c4715e789c5"
       ]
     },
     {
@@ -189,8 +189,8 @@
       "syscall_id": 17,
       "count": 1,
       "user_stack": [
-        "0x784729b3ab9e",
-        "0x784729b1e601"
+        "0x7c4715e94b9e",
+        "0x7c4715e78601"
       ]
     },
     {
@@ -198,8 +198,8 @@
       "syscall_id": 21,
       "count": 1,
       "user_stack": [
-        "0x784729b3a9ab",
-        "0x784729b3383c",
+        "0x7c4715e949ab",
+        "0x7c4715e8d83c",
         "0x40"
       ]
     },
@@ -208,8 +208,8 @@
       "syscall_id": 39,
       "count": 1,
       "user_stack": [
-        "0x7847298ec00b",
-        "0x784729829d90"
+        "0x7c4715cec00b",
+        "0x7c4715c29d90"
       ]
     },
     {
@@ -217,7 +217,7 @@
       "syscall_id": 158,
       "count": 1,
       "user_stack": [
-        "0x784729b2dcb4",
+        "0x7c4715e87cb4",
         "0x1"
       ]
     },
@@ -226,7 +226,7 @@
       "syscall_id": 158,
       "count": 1,
       "user_stack": [
-        "0x784729b34dff"
+        "0x7c4715e8edff"
       ]
     },
     {
@@ -234,7 +234,7 @@
       "syscall_id": 218,
       "count": 1,
       "user_stack": [
-        "0x784729b2913e"
+        "0x7c4715e8313e"
       ]
     },
     {
@@ -242,7 +242,7 @@
       "syscall_id": 257,
       "count": 1,
       "user_stack": [
-        "0x78472991468b",
+        "0x7c4715d1468b",
         "0x6100656d616e74"
       ]
     },
@@ -251,8 +251,8 @@
       "syscall_id": 257,
       "count": 1,
       "user_stack": [
-        "0x784729b3ab18",
-        "0x784729b1e982"
+        "0x7c4715e94b18",
+        "0x7c4715e78982"
       ]
     },
     {
@@ -260,8 +260,8 @@
       "syscall_id": 257,
       "count": 1,
       "user_stack": [
-        "0x784729b3ab18",
-        "0x784729b1e9c5"
+        "0x7c4715e94b18",
+        "0x7c4715e789c5"
       ]
     },
     {
@@ -269,7 +269,7 @@
       "syscall_id": 262,
       "count": 1,
       "user_stack": [
-        "0x784729913e8e"
+        "0x7c4715d13e8e"
       ]
     },
     {
@@ -277,7 +277,7 @@
       "syscall_id": 262,
       "count": 1,
       "user_stack": [
-        "0x784729b3a8de"
+        "0x7c4715e948de"
       ]
     },
     {
@@ -285,8 +285,8 @@
       "syscall_id": 262,
       "count": 1,
       "user_stack": [
-        "0x784729b3a8de",
-        "0x784729b1e601"
+        "0x7c4715e948de",
+        "0x7c4715e78601"
       ]
     },
     {
@@ -294,7 +294,7 @@
       "syscall_id": 273,
       "count": 1,
       "user_stack": [
-        "0x784729b2919a"
+        "0x7c4715e8319a"
       ]
     },
     {
@@ -302,8 +302,8 @@
       "syscall_id": 302,
       "count": 1,
       "user_stack": [
-        "0x78472991a434",
-        "0x784729b3383c",
+        "0x7c4715d1a434",
+        "0x7c4715e8d83c",
         "0x40"
       ]
     },
@@ -312,7 +312,8 @@
       "syscall_id": 318,
       "count": 1,
       "user_stack": [
-        "0x784729846c87"
+        "0x7c4715c46c87",
+        "0x6c6e727473007469"
       ]
     },
     {
@@ -320,7 +321,7 @@
       "syscall_id": 334,
       "count": 1,
       "user_stack": [
-        "0x784729b291d1"
+        "0x7c4715e831d1"
       ]
     },
     {
@@ -328,7 +329,7 @@
       "syscall_id": 1,
       "count": 3,
       "user_stack": [
-        "0x7847299149d7",
+        "0x7c4715d149d7",
         "0x206b636568632074"
       ]
     },
@@ -337,7 +338,7 @@
       "syscall_id": 1,
       "count": 1,
       "user_stack": [
-        "0x7847299149d7",
+        "0x7c4715d149d7",
         "0x656873696e696620"
       ]
     },
@@ -346,7 +347,7 @@
       "syscall_id": 3,
       "count": 3,
       "user_stack": [
-        "0x7847299199bb"
+        "0x7c4715d199bb"
       ]
     },
     {
@@ -354,7 +355,7 @@
       "syscall_id": 8,
       "count": 3,
       "user_stack": [
-        "0x784729914a6b"
+        "0x7c4715d14a6b"
       ]
     },
     {
@@ -362,7 +363,7 @@
       "syscall_id": 230,
       "count": 3,
       "user_stack": [
-        "0x7847298e574a"
+        "0x7c4715ce574a"
       ]
     },
     {
@@ -370,7 +371,7 @@
       "syscall_id": 231,
       "count": 1,
       "user_stack": [
-        "0x7847298eabf1"
+        "0x7c4715ceabf1"
       ]
     },
     {
@@ -378,7 +379,7 @@
       "syscall_id": 257,
       "count": 3,
       "user_stack": [
-        "0x78472991468b",
+        "0x7c4715d1468b",
         "0x6f6c2e676f646863"
       ]
     },
@@ -387,7 +388,7 @@
       "syscall_id": 262,
       "count": 3,
       "user_stack": [
-        "0x784729913e8e"
+        "0x7c4715d13e8e"
       ]
     }
   ]
