@@ -1,0 +1,147 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://sandsmith.local/schemas/trace_profile.schema.json",
+  "title": "SandSmith Raw Syscall Trace Profile",
+  "description": "Data contract between SandSmith Recorder (eBPF/BCC collector) and downstream Explainer & Verifier modules.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "recorded_at",
+    "arch",
+    "binary_path",
+    "pid",
+    "uprobe_attached",
+    "memory_maps",
+    "events"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "description": "Semantic version of the trace profile schema.",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$",
+      "examples": ["1.0.0"]
+    },
+    "recorded_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "UTC ISO-8601 timestamp when recording completed.",
+      "examples": ["2026-12-19T08:00:00Z"]
+    },
+    "arch": {
+      "type": "string",
+      "description": "Target CPU architecture (determines syscall numbering table and seccomp arch).",
+      "enum": ["x86_64", "aarch64"]
+    },
+    "kernel_release": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Linux kernel release string from uname (e.g. WSL2 kernel version)."
+    },
+    "binary_path": {
+      "type": "string",
+      "pattern": "^/.+",
+      "description": "Normalized absolute path to the traced ELF binary."
+    },
+    "pid": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Process ID (TGID) of the traced target instance."
+    },
+    "transition_func": {
+      "type": ["string", "null"],
+      "minLength": 1,
+      "description": "Symbol name used for the phase-transition uprobe, or null if not configured."
+    },
+    "uprobe_attached": {
+      "type": "boolean",
+      "description": "True if the phase-transition uprobe was successfully attached; false if all events default to init."
+    },
+    "duration_sec": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Configured maximum trace duration in seconds."
+    },
+    "memory_maps": {
+      "type": "array",
+      "description": "Executable memory mappings (r-xp) snapshotted from /proc/<pid>/maps for ASLR/PIE and shared library offset resolution.",
+      "items": {
+        "$ref": "#/definitions/memoryMapEntry"
+      }
+    },
+    "events": {
+      "type": "array",
+      "description": "Aggregated syscall records grouped by execution phase, syscall ID, and unique user-space call stack.",
+      "items": {
+        "$ref": "#/definitions/syscallEvent"
+      }
+    }
+  },
+  "definitions": {
+    "hexAddress": {
+      "type": "string",
+      "pattern": "^0x[0-9a-fA-F]+$",
+      "description": "Hexadecimal virtual memory address or file offset prefixed with 0x."
+    },
+    "memoryMapEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["start", "end", "offset", "pathname"],
+      "properties": {
+        "start": {
+          "$ref": "#/definitions/hexAddress"
+        },
+        "end": {
+          "$ref": "#/definitions/hexAddress"
+        },
+        "offset": {
+          "$ref": "#/definitions/hexAddress"
+        },
+        "perms": {
+          "type": "string",
+          "pattern": "^[r-][w-][x-][sp]$",
+          "description": "Segment permissions from /proc/<pid>/maps (typically r-xp)."
+        },
+        "pathname": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Mapped ELF file path or special mapping label (e.g. [vdso])."
+        }
+      }
+    },
+    "syscallEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["phase", "syscall_id", "count", "user_stack"],
+      "properties": {
+        "phase": {
+          "type": "string",
+          "enum": ["init", "runtime"],
+          "description": "Execution phase during which the syscall occurred."
+        },
+        "syscall_id": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Raw Linux syscall number captured from raw_syscalls:sys_enter."
+        },
+        "syscall_name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional resolved syscall name for readability."
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Number of times this (phase, syscall_id, user_stack) tuple was observed."
+        },
+        "user_stack": {
+          "type": "array",
+          "description": "Ordered user-space instruction pointer addresses from innermost frame outward.",
+          "items": {
+            "$ref": "#/definitions/hexAddress"
+          }
+        }
+      }
+    }
+  }
+}

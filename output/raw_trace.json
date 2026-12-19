@@ -1,0 +1,394 @@
+{
+  "schema_version": "1.0.0",
+  "recorded_at": "2026-12-19T08:09:21Z",
+  "arch": "x86_64",
+  "kernel_release": "6.18.58.1-microsoft-standard-WSL2",
+  "binary_path": "/home/justin/SandSmith/targets/watchdog/watchdog",
+  "pid": 110170,
+  "transition_func": "enter_runtime_phase",
+  "uprobe_attached": true,
+  "duration_sec": 5.0,
+  "memory_maps": [
+    {
+      "start": "0x401000",
+      "end": "0x402000",
+      "offset": "0x1000",
+      "perms": "r-xp",
+      "pathname": "/home/justin/SandSmith/targets/watchdog/watchdog"
+    },
+    {
+      "start": "0x784729828000",
+      "end": "0x7847299bd000",
+      "offset": "0x28000",
+      "perms": "r-xp",
+      "pathname": "/usr/lib/x86_64-linux-gnu/libc.so.6"
+    },
+    {
+      "start": "0x784729b12000",
+      "end": "0x784729b14000",
+      "offset": "0x0",
+      "perms": "r-xp",
+      "pathname": "[vdso]"
+    },
+    {
+      "start": "0x784729b16000",
+      "end": "0x784729b40000",
+      "offset": "0x2000",
+      "perms": "r-xp",
+      "pathname": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"
+    },
+    {
+      "start": "0x7fffffffe000",
+      "end": "0x7ffffffff000",
+      "offset": "0x0",
+      "perms": "--xp",
+      "pathname": "[uprobes]"
+    }
+  ],
+  "events": [
+    {
+      "phase": "init",
+      "syscall_id": 0,
+      "count": 1,
+      "user_stack": [
+        "0x784729914932",
+        "0x4013e5",
+        "0x784729829d90"
+      ]
+    },
+    {
+      "phase": "init",
+      "syscall_id": 0,
+      "count": 1,
+      "user_stack": [
+        "0x784729b3ab68",
+        "0x784729b1e9c5"
+      ]
+    },
+    {
+      "phase": "init",
+      "syscall_id": 1,
+      "count": 1,
+      "user_stack": [
+        "0x7847299149d7",
+        "0x6e69747261747320"
+      ]
+    },
+    {
+      "phase": "init",
+      "syscall_id": 3,
+      "count": 1,
+      "user_stack": [
+        "0x7847299150b7",
+        "0x4013e5",
+        "0x784729829d90"
+      ]
+    },
+    {
+      "phase": "init",
+      "syscall_id": 3,
+      "count": 1,
+      "user_stack": [
+        "0x784729b3a9db"
+      ]
+    },
+    {
+      "phase": "init",
+      "syscall_id": 3,
+      "count": 1,
+      "user_stack": [
+        "0x784729b3a9db",
+        "0x784729b1e601"
+      ]
+    },
+    {
+      "phase": "init",
+      "syscall_id": 9,
+      "count": 5,
+      "user_stack": [
+        "0x784729b3acb7",
+        "0x784729b1e601"
+      ]
+    },
+    {
+      "phase": "init",
+      "syscall_id": 9,
+      "count": 3,
+      "user_stack": [
+        "0x784729b3acb7"
+      ]
+    },
+    {
+      "phase": "init",
+      "syscall_id": 10,
+      "count": 2,
+      "user_stack": [
+        "0x784729b3ad2b",
+        "0x784729b37a63",
+        "0x784729b3383c",
+        "0x40"
+      ]
+    },
+    {
+      "phase": "init",
+      "syscall_id": 10,
+      "count": 1,
+      "user_stack": [
+        "0x784729b3ad2b",
+        "0x784729b1e601"
+      ]
+    },
+    {
+      "phase": "init",
+      "syscall_id": 10,
+      "count": 1,
+      "user_stack": [
+        "0x784729b3ad2b",
+        "0x784729b38210",
+        "0x784729b3383c",
+        "0x40"
+      ]
+    },
+    {
+      "phase": "init",
+      "syscall_id": 11,
+      "count": 1,
+      "user_stack": [
+        "0x784729b3acfb",
+        "0x784729b3383c",
+        "0x40"
+      ]
+    },
+    {
+      "phase": "init",
+      "syscall_id": 12,
+      "count": 2,
+      "user_stack": [
+        "0x78472991a97b"
+      ]
+    },
+    {
+      "phase": "init",
+      "syscall_id": 12,
+      "count": 1,
+      "user_stack": [
+        "0x784729b39a8b"
+      ]
+    },
+    {
+      "phase": "init",
+      "syscall_id": 17,
+      "count": 3,
+      "user_stack": [
+        "0x784729b3ab9e",
+        "0x784729b1e9c5"
+      ]
+    },
+    {
+      "phase": "init",
+      "syscall_id": 17,
+      "count": 1,
+      "user_stack": [
+        "0x784729b3ab9e",
+        "0x784729b1e601"
+      ]
+    },
+    {
+      "phase": "init",
+      "syscall_id": 21,
+      "count": 1,
+      "user_stack": [
+        "0x784729b3a9ab",
+        "0x784729b3383c",
+        "0x40"
+      ]
+    },
+    {
+      "phase": "init",
+      "syscall_id": 39,
+      "count": 1,
+      "user_stack": [
+        "0x7847298ec00b",
+        "0x784729829d90"
+      ]
+    },
+    {
+      "phase": "init",
+      "syscall_id": 158,
+      "count": 1,
+      "user_stack": [
+        "0x784729b2dcb4",
+        "0x1"
+      ]
+    },
+    {
+      "phase": "init",
+      "syscall_id": 158,
+      "count": 1,
+      "user_stack": [
+        "0x784729b34dff"
+      ]
+    },
+    {
+      "phase": "init",
+      "syscall_id": 218,
+      "count": 1,
+      "user_stack": [
+        "0x784729b2913e"
+      ]
+    },
+    {
+      "phase": "init",
+      "syscall_id": 257,
+      "count": 1,
+      "user_stack": [
+        "0x78472991468b",
+        "0x6100656d616e74"
+      ]
+    },
+    {
+      "phase": "init",
+      "syscall_id": 257,
+      "count": 1,
+      "user_stack": [
+        "0x784729b3ab18",
+        "0x784729b1e982"
+      ]
+    },
+    {
+      "phase": "init",
+      "syscall_id": 257,
+      "count": 1,
+      "user_stack": [
+        "0x784729b3ab18",
+        "0x784729b1e9c5"
+      ]
+    },
+    {
+      "phase": "init",
+      "syscall_id": 262,
+      "count": 1,
+      "user_stack": [
+        "0x784729913e8e"
+      ]
+    },
+    {
+      "phase": "init",
+      "syscall_id": 262,
+      "count": 1,
+      "user_stack": [
+        "0x784729b3a8de"
+      ]
+    },
+    {
+      "phase": "init",
+      "syscall_id": 262,
+      "count": 1,
+      "user_stack": [
+        "0x784729b3a8de",
+        "0x784729b1e601"
+      ]
+    },
+    {
+      "phase": "init",
+      "syscall_id": 273,
+      "count": 1,
+      "user_stack": [
+        "0x784729b2919a"
+      ]
+    },
+    {
+      "phase": "init",
+      "syscall_id": 302,
+      "count": 1,
+      "user_stack": [
+        "0x78472991a434",
+        "0x784729b3383c",
+        "0x40"
+      ]
+    },
+    {
+      "phase": "init",
+      "syscall_id": 318,
+      "count": 1,
+      "user_stack": [
+        "0x784729846c87"
+      ]
+    },
+    {
+      "phase": "init",
+      "syscall_id": 334,
+      "count": 1,
+      "user_stack": [
+        "0x784729b291d1"
+      ]
+    },
+    {
+      "phase": "runtime",
+      "syscall_id": 1,
+      "count": 3,
+      "user_stack": [
+        "0x7847299149d7",
+        "0x206b636568632074"
+      ]
+    },
+    {
+      "phase": "runtime",
+      "syscall_id": 1,
+      "count": 1,
+      "user_stack": [
+        "0x7847299149d7",
+        "0x656873696e696620"
+      ]
+    },
+    {
+      "phase": "runtime",
+      "syscall_id": 3,
+      "count": 3,
+      "user_stack": [
+        "0x7847299199bb"
+      ]
+    },
+    {
+      "phase": "runtime",
+      "syscall_id": 8,
+      "count": 3,
+      "user_stack": [
+        "0x784729914a6b"
+      ]
+    },
+    {
+      "phase": "runtime",
+      "syscall_id": 230,
+      "count": 3,
+      "user_stack": [
+        "0x7847298e574a"
+      ]
+    },
+    {
+      "phase": "runtime",
+      "syscall_id": 231,
+      "count": 1,
+      "user_stack": [
+        "0x7847298eabf1"
+      ]
+    },
+    {
+      "phase": "runtime",
+      "syscall_id": 257,
+      "count": 3,
+      "user_stack": [
+        "0x78472991468b",
+        "0x6f6c2e676f646863"
+      ]
+    },
+    {
+      "phase": "runtime",
+      "syscall_id": 262,
+      "count": 3,
+      "user_stack": [
+        "0x784729913e8e"
+      ]
+    }
+  ]
+}
