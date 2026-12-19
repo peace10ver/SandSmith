@@ -151,7 +151,9 @@ def _validate_docker_profile(profile_path: str) -> Tuple[bool, str]:
         if rule.get("action") == "SCMP_ACT_ALLOW":
             allowed_names.update(rule.get("names", []))
 
-    dangerous_present = sorted(allowed_names & {"execve", "execveat", "ptrace"})
+    dangerous_present = sorted(
+        allowed_names & {"execve", "execveat", "ptrace", "socket", "connect", "mount"}
+    )
     if default_action != "SCMP_ACT_ERRNO":
         return False, f"Unexpected defaultAction={default_action}"
     if not archs:
@@ -233,6 +235,9 @@ def run_verification(
     attack_specs = [
         ("probe_execve", "probe_execve.c", "ESCAPED"),
         ("probe_ptrace", "probe_ptrace.c", "PTRACE_ALLOWED"),
+        ("probe_network", "probe_network.c", "NETWORK_ALLOWED"),
+        ("probe_unix_socket", "probe_unix_socket.c", "UNIX_SOCKET_ALLOWED"),
+        ("probe_mount", "probe_mount.c", "MOUNT_NOT_SECCOMP_BLOCKED"),
     ]
 
     for probe_name, src_filename, success_marker in attack_specs:

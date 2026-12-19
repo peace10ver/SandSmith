@@ -1,16 +1,13 @@
 CC = gcc
 CFLAGS = -Wall -O2
 
-TARGETS = probe_execve probe_ptrace
+TARGETS = probe_execve probe_ptrace probe_network probe_unix_socket probe_mount
 
 .PHONY: all clean
 
 all: $(TARGETS)
 
-probe_execve: probe_execve.c
-	$(CC) $(CFLAGS) $< -o $@
-
-probe_ptrace: probe_ptrace.c
+%: %.c
 	$(CC) $(CFLAGS) $< -o $@
 
 clean:

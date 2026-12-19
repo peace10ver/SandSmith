@@ -2,6 +2,9 @@
 targets/watchdog/watchdog
 probes/probe_execve
 probes/probe_ptrace
+probes/probe_network
+probes/probe_unix_socket
+probes/probe_mount
 *.o
 *.out
 
