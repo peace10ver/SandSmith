@@ -3,8 +3,6 @@
 package recorder
 
 import (
-	"unsafe"
-
 	"golang.org/x/sys/unix"
 )
 
@@ -100,14 +98,4 @@ func callPrecedes(code []byte) bool {
 		}
 	}
 	return false
-}
-
-const ntX86Shstk = 0x204 // NT_X86_SHSTK
-
-// shadowStackPointer returns the thread's CET shadow stack pointer when one is enabled.
-func shadowStackPointer(pid int) (uint64, bool) {
-	var ssp uint64
-	iov := unix.Iovec{Base: (*byte)(unsafe.Pointer(&ssp)), Len: 8}
-	_, _, errno := unix.Syscall6(unix.SYS_PTRACE, unix.PTRACE_GETREGSET, uintptr(pid), ntX86Shstk, uintptr(unsafe.Pointer(&iov)), 0, 0)
-	return ssp, errno == 0 && ssp != 0
 }

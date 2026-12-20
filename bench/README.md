@@ -160,7 +160,7 @@ Go ptrace 實作完成後，以相同 workload 一次重跑 50 列，結果保�
 - `targets.json` 的 `allow_from`（`{函式: [syscall, ...]}`）會以 `--allow-from FUNC=SYSCALL,...` 傳給 launcher，只在有 runtime 層的 profile 生效（例如 redis 的 `rdbSaveBackground`，見 [`docs/static-analysis.md`](../docs/static-analysis.md)）。
 - 讀 `/etc/passwd`、在既有連線寫資料這兩項列在 `inprocess_limits_allowed`，不計入攔截率：seccomp 看不到路徑，也分不出正常回應和外洩，分別需要 Landlock 與流量管控。
 - 「放行」指 seccomp 讓呼叫進到 kernel；例如 mount 會先因路徑不存在回 ENOENT，實際掛載仍會被 capability 擋下。
-- 靜態 Go 執行檔（caddy、etcd、nats、prometheus，見 `STATIC_TARGETS`）不吃 LD_PRELOAD：改用 launcher 的測試掛鉤。bench 設定 `SANDSMITH_TEST_ATTACKS=1`，用 `docker kill --signal SIGUSR2` 通知 launcher（容器的 PID 1），launcher 以 ptrace 在一個 runtime 執行緒注入同樣的攻擊，結果從容器 log 讀出。unconfined baseline 和沒有 runtime 層的 profile 會改用 launcher 的錄製模式執行，讓掛鉤生效。
+- 靜態 Go 執行檔（caddy、etcd、nats、prometheus，見 `STATIC_TARGETS`）不吃 LD_PRELOAD：改用 launcher 的測試掛鉤。bench 設定 `SANDSMITH_TEST_ATTACKS=1`，用 `docker kill --signal SIGUSR2` 通知 launcher（容器的 PID 1），launcher 以 `PTRACE_SEIZE` 接上一個 runtime 執行緒注入同樣的攻擊後 detach，結果從容器 log 讀出。unconfined baseline 和沒有 runtime 層的 profile 會改用 launcher 的錄製模式執行，讓掛鉤生效。
 - `--allow-from-file FILE` 用 `sandsmith recommend` 的輸出取代 `targets.json` 的 `allow_from`。
 - `--runtime-overhead` 量 train 負載在 launcher 下和不在 launcher 下的時間（各 3 輪取中位數），輸出 `runtime_overhead_pct`。
 - 每列的 `degradation_signals` 列出測試通過時仍被 launcher 拒絕的 syscall，以及受限後才出現的服務 warning（見 [testing.md](../docs/testing.md#功能降級偵測)）。
@@ -211,7 +211,7 @@ python3 bench/benchmark.py --skip-build --methods default strace --with-spo-base
 ## 路線圖
 
 1. Dataset、通用 profile 評測框架、RuntimeDefault/strace 對照已完成。
-2. Go ptrace raw trace 相容、Go explainer/exporter、兩層規則與 runtime TSYNC 安裝已完成；原 Python recorder 已退役。
+2. Go ptrace raw trace 相容、Go explainer/exporter、兩層規則已完成，runtime 層改由 seccomp user notification 執行；原 Python recorder 已退役。
 3. 使用相同 bench 評測 SandSmith 並驗證成對版本的 PR Markdown syscall 差異。
 4. spoc 比較已接入同一 benchmark，待使用者執行有權限的錄製步驟。Go eBPF backend 暫緩。
 5. 客戶訪談、覆蓋率改進、CI 整合與 MCP/gVisor 方向繼續依照產品驗證結果安排。

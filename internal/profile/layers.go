@@ -19,9 +19,10 @@ import (
 //go:embed oci-base-syscalls.json
 var ociBaseJSON []byte
 
-// Additional syscalls required by the standalone ptrace launcher before the
-// child enters its protected serving phase. They are not added to runtime.
+// Additional syscalls the launcher itself needs (ptrace recording, the run
+// helper, taking and serving the seccomp listener). Not added to runtime.
 var launcherBase = []string{
+	"pidfd_open", "pidfd_getfd", "process_vm_readv", "setpgid",
 	"ptrace", "wait4", "waitid", "clone3", "getrandom", "getcwd", "getrlimit",
 	"landlock_create_ruleset", "landlock_add_rule", "landlock_restrict_self",
 	"prlimit64", "setrlimit", "gettimeofday", "madvise", "mremap", "eventfd2",
@@ -51,6 +52,7 @@ var RuntimeBase = []string{
 	"getcwd",     // reads its own working directory (redis error messages)
 	"brk", "mmap", "munmap", "mremap", "madvise", "mprotect", "clone", "getrandom",
 	"futex", "sched_yield", "gettid", "getpid", "rt_sigprocmask", "rt_sigreturn", "restart_syscall",
+	"rseq", "set_robust_list", // a thread started while serving registers its own (glibc aborts if rseq fails)
 	"sigaltstack", "tgkill", // new threads' signal stack (Go), signals to own threads (preemption, abort)
 	"wait4", // reaping the process's own children, e.g. after an allowed BGSAVE fork
 	"clock_gettime", "clock_nanosleep", "nanosleep", "gettimeofday",

@@ -53,5 +53,3 @@ func callPrecedes(code []byte) bool {
 	insn := uint32(c[0]) | uint32(c[1])<<8 | uint32(c[2])<<16 | uint32(c[3])<<24
 	return insn&0xfc000000 == 0x94000000 || insn&0xfffffc1f == 0xd63f0000
 }
-
-func shadowStackPointer(_ int) (uint64, bool) { return 0, false }

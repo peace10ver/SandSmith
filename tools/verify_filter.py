@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Prove properties of the actual amd64 SandSmith runtime cBPF using Z3."""
+"""Prove properties of the actual amd64 SandSmith runtime cBPF using Z3.
+
+The filter allows the runtime allowlist directly and hands every other call
+to the supervisor (SECCOMP_RET_USER_NOTIF), which lets initialization proceed
+and judges serving-phase calls; its decisions are tested in Go, not here."""
 import argparse
 import base64
 import functools
@@ -14,9 +18,8 @@ import z3
 ROOT = Path(__file__).resolve().parents[1]
 ARCH_X86_64 = 0xC000003E
 ALLOW = 0x7FFF0000
-EPERM = 0x00050001
 ENOSYS = 0x00050026
-TRACE = 0x7FF00000
+NOTIFY = 0x7FC00000  # SECCOMP_RET_USER_NOTIF: the supervisor decides
 KILL = 0x80000000
 FIONREAD = 0x541B
 
@@ -71,19 +74,19 @@ def verify(data):
     actual = evaluate(base64.b64decode(data["program"], validate=True), words)
     ids = data["syscalls"]
     allowed = set(data["allowlist"])
-    rest = TRACE if data["trace_rest"] else EPERM
+    notify = set(data["notify"])
     native = architecture == ARCH_X86_64
     exec_memory = (args[2] & 4) != 0
     new_process = (args[0] & 0x10000) == 0  # CLONE_THREAD absent
     families = data.get("socket_families") or []
     guarded = {"mmap", "mprotect", "clone", "clone3"} | ({"socket"} if families else set())
-    ordinary = allowed - {ids[name] for name in guarded}
+    ordinary = allowed - {ids[name] for name in guarded} - notify
     allow_value = z3.BitVecVal(ALLOW, 32)
-    rest_value = z3.BitVecVal(rest, 32)
+    rest_value = z3.BitVecVal(NOTIFY, 32)
     expected = z3.If(z3.Or([number == n for n in sorted(ordinary)]), allow_value, rest_value)
     for name in ("mmap", "mprotect"):
         if ids[name] in allowed:
-            expected = z3.If(number == ids[name], z3.If(exec_memory, z3.BitVecVal(EPERM, 32), allow_value), expected)
+            expected = z3.If(number == ids[name], z3.If(exec_memory, rest_value, allow_value), expected)
     if ids["clone"] in allowed:
         expected = z3.If(number == ids["clone"], z3.If(new_process, rest_value, allow_value), expected)
     family_ok = z3.Or([z3.Extract(31, 0, args[0]) == f for f in families]) if families else z3.BoolVal(False)
@@ -115,23 +118,26 @@ def verify(data):
     prove("foreign architecture killed", z3.And(z3.Not(native), actual != KILL))
     prove("clone3 returns ENOSYS", z3.And(native, number == ids["clone3"], actual != ENOSYS))
     for name in ("mmap", "mprotect"):
-        prove(f"{name} with PROT_EXEC returns EPERM",
-              z3.And(native, number == ids[name], exec_memory, actual != EPERM))
+        prove(f"{name} with PROT_EXEC cannot pass directly",
+              z3.And(native, number == ids[name], exec_memory, actual != NOTIFY))
     prove("clone without CLONE_THREAD cannot pass directly",
-          z3.And(native, number == ids["clone"], new_process, actual != rest))
+          z3.And(native, number == ids["clone"], new_process, actual != NOTIFY))
+    for number_value in sorted(notify):
+        prove(f"syscall {number_value} always reaches the supervisor",
+              z3.And(native, number == number_value, actual != NOTIFY))
     if ids["ioctl"] not in allowed:
         prove("ioctl other than FIONREAD cannot pass directly",
-              z3.And(native, number == ids["ioctl"], z3.Not(fionread), actual != rest))
+              z3.And(native, number == ids["ioctl"], z3.Not(fionread), actual != NOTIFY))
     for name in DANGEROUS:
-        if ids[name] in allowed:
+        if ids[name] in allowed and ids[name] not in notify:
             if name == "socket" and families:
                 prove(f"socket outside recorded families {families} cannot pass directly",
-                      z3.And(native, number == ids[name], z3.Not(family_ok), actual != rest))
+                      z3.And(native, number == ids[name], z3.Not(family_ok), actual != NOTIFY))
             else:
                 print(f"NOTE {name} is allowed by the recorded profile; covered by full equivalence only")
             continue
-        prove(f"{name} {'requires launcher review' if data['trace_rest'] else 'denied'}",
-              z3.And(native, number == ids[name], actual != rest))
+        prove(f"{name} cannot pass directly",
+              z3.And(native, number == ids[name], actual != NOTIFY))
     print(f"{'FAILED' if failures else 'VERIFIED'}: {failures} failing properties")
     return not failures
 
@@ -139,16 +145,16 @@ def verify(data):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("runtime_profile", type=Path)
-    parser.add_argument("--trace-rest", action="store_true",
-                        help="check the allow-from variant (TRACE is not a final denial)")
+    parser.add_argument("--transition-syscall",
+                        help="the run's transition syscall, which always reaches the supervisor")
     parser.add_argument("--bpf-tool", type=Path,
                         help="prebuilt tools/filter-bpf binary; defaults to go run")
     args = parser.parse_args()
     command = ([str(args.bpf_tool.resolve())] if args.bpf_tool else
                ["go", "run", "./tools/filter-bpf"])
     command += ["--runtime-profile", str(args.runtime_profile.resolve())]
-    if args.trace_rest:
-        command.append("--trace-rest")
+    if args.transition_syscall:
+        command += ["--transition-syscall", args.transition_syscall]
     data = json.loads(subprocess.check_output(command, cwd=ROOT))
     return 0 if verify(data) else 1
 

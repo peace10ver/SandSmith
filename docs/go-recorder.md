@@ -47,9 +47,19 @@ output/sandsmith export --input output/raw_trace.json \
 
 也可以使用 `--transition-syscall accept4` 或 `--transition-after 2s`，兩者的觀察時刻以第一個符合條件的 syscall entry 為準。
 
-外層規則名單為 init/runtime 聯集、OCI/launcher 必需的 syscall 及 `RuntimeBase`（兩層疊加生效，外層必須涵蓋內層）；內層規則為 runtime 名稱集合加上 `RuntimeBase`，也就是一組只作用於既有 fd、自身記憶體與執行緒的 syscall。launcher 安裝內層時另外在 BPF 中檢查參數：`mmap`/`mprotect` 不得帶 `PROT_EXEC`，`clone` 必須帶 `CLONE_THREAD`，`clone3` 回 ENOSYS。說明與評測見 [testing.md](testing.md)。outer 的 OCI 基礎規則取自固定版本的 SPO 清單，附加 ptrace launcher 自身的必要 syscall。Go exporter 另外支援舊有 linkable C `sandsmith_apply_seccomp()` 介面。
+外層規則名單為 init/runtime 聯集、OCI/launcher 必需的 syscall 及 `RuntimeBase`（兩層疊加生效，外層必須涵蓋內層）；內層規則為 runtime 名稱集合加上 `RuntimeBase`，也就是一組只作用於既有 fd、自身記憶體與執行緒的 syscall。launcher 安裝內層時另外在 BPF 中檢查參數：`mmap`/`mprotect` 不得帶 `PROT_EXEC`，`clone` 必須帶 `CLONE_THREAD`，`clone3` 回 ENOSYS。說明與評測見 [testing.md](testing.md)。outer 的 OCI 基礎規則取自固定版本的 SPO 清單，附加 launcher 自身的必要 syscall（ptrace 錄製、`pidfd_getfd`、`process_vm_readv` 等）。Go exporter 另外支援舊有 linkable C `sandsmith_apply_seccomp()` 介面。
 
-`sandsmith run --runtime-profile file.json --transition-syscall accept4 -- command ...` 在 amd64 上使用 ptrace 於下一個 application syscall entry 暫時取消該 syscall，注入 `PR_SET_NO_NEW_PRIVS` 及 `seccomp(SECCOMP_SET_MODE_FILTER, TSYNC)`，然後重播原 syscall。只有自己跨過切換點的行程（及其子行程）會在下一個 syscall entry 安裝 filter，例如 nginx 只有 worker 安裝，master 維持容器層；用 `--transition-after` 時沒有個別行程的事件，所以套到全部行程。同一行程的所有執行緒以 TSYNC 同步，其後 fork/exec 繼承 filter。在切換之前已進入 kernel 的 syscall 沿用進入時的規則。安裝錯誤會結束追蹤並終止目標。launcher 本身仍受到容器層限制，持續追蹤目標行程樹並記錄實際拒絕。注入使用一個小型映射儲存 BPF 指令，該映射在行程退出時釋放。
+`sandsmith run --runtime-profile file.json --transition-syscall accept4 -- command ...` 在 amd64 上以 seccomp user notification 執行 runtime 層（錄製仍用 ptrace）：
+
+1. launcher 以 `sandsmith-stage2` 重新執行自己當 helper（Go 無法在 fork 與 exec 之間執行程式碼）。helper 設定 `PR_SET_NO_NEW_PRIVS`，以 `SECCOMP_FILTER_FLAG_NEW_LISTENER` 安裝 filter，然後 exec 目標。
+2. launcher 用 `pidfd_getfd` 從 helper 取得 listener。`execve` 一律送通知，所以 helper 的 exec 會等到 launcher 拿到 listener 才繼續。
+3. filter 直接放行 runtime 白名單（含參數檢查）；其他 syscall，以及切換用的 syscall 與 `execve`，回 `SECCOMP_RET_USER_NOTIF` 交給 launcher。
+4. launcher 用一個 goroutine 接收通知，交給多個 worker 平行判斷（CPU 數，2 到 8 個），慢的 `--allow-from` stack walk 不會擋住其他執行緒。
+5. 判斷依程序的 phase：還在初始化的程序一律放行（`SECCOMP_USER_NOTIF_FLAG_CONTINUE`）；自己呼叫了切換 syscall 的程序轉為 runtime，之後白名單外的呼叫回 EPERM，或依 `--allow-from` 放行。新程序繼承最近的已知祖先的 phase；祖先都已結束的孤兒，只要已有程序在服務就算 runtime（fail closed）。`/proc/<pid>/stat` 的啟動時間用來分辨重複使用的 PID。
+6. 有 Landlock 路徑規則時，程序跨過切換點的那個通知先不回覆，發出它的執行緒就停在那裡。另一個 goroutine（不佔 worker，注入的 syscall 要靠 worker 回覆）以 `PTRACE_SEIZE` + `PTRACE_INTERRUPT` 逐一接上這個程序的每個執行緒，跑到下一個 syscall 入口，注入建立並套用 Landlock 的 syscall，重放原本的 syscall 後 detach。被中斷的通知由 kernel 重新發出，這時已是 runtime。注入期間該執行緒的通知直接放行。重複掃描 `/proc/<pid>/task` 直到沒有新執行緒：已套用的執行緒建立的新執行緒會繼承規則。注入失敗就砍掉整個目標（`SANDSMITH_LANDLOCK_FAILED`），不在少了路徑規則的狀態下服務。seccomp 的 phase 在切換時立刻生效，其他執行緒套上 Landlock 之前有幾毫秒只受 seccomp 限制。
+7. 判斷只看 kernel 已複製的純量參數與 phase，不讀 syscall 指標指向的記憶體，所以 CONTINUE 不會有 TOCTOU 問題。W^X 也由 launcher 判斷：serving 程序要求可執行記憶體一律拒絕，並印出 `SANDSMITH_WX_DENIED`。
+
+和舊的 ptrace launcher 相比：每個 syscall 不再需要 ptrace 停下來；不在白名單的才會有一次通知往返。ptrace 只在每個程序切換時短暫使用一次（以及測試用的攻擊 hook）；已有 debugger 接著的程序無法注入 Landlock，會被砍掉。容器要允許 `ptrace`（容器層已包含），launcher 是目標的祖先，不需要 `CAP_SYS_PTRACE`。filter 從 exec 開始生效，所以容器層的拒絕（ERRNO）優先於通知。目標在自己的 process group，launcher 收到 SIGTERM 會轉送給整個 group，目標結束時清掉 group 裡剩下的程序。需要 Linux 5.8 以上（`pidfd_getfd`、listener 的 POLLHUP）。`--transition-func` 只能用在 record：notification 不能下中斷點。
 
 `--allow-from FUNC=SYSCALL,...`（可重複）讓 runtime 白名單外的 syscall 交給 launcher 判斷：call stack 上有 FUNC 且 syscall 在它的清單內才放行。用途與限制見 [static-analysis.md](static-analysis.md)。
 
@@ -66,10 +76,10 @@ docker run --rm --network none --cap-drop=ALL --user=65534:65534 \
   --mount "type=bind,source=$PWD/output/seccomp_runtime.json,target=/bench/runtime.json,readonly" \
   sandsmith-bench-base:1 \
   /bench/sandsmith run --runtime-profile /bench/runtime.json \
-  --transition-func enter_runtime_phase -- /bench/watchdog
+  --transition-syscall clock_nanosleep -- /bench/watchdog
 ```
 
-runtime profile 接受 SandSmith 匯出的 ALLOW/ERRNO 白名單 JSON；參數條件只接受 exporter 自己產生的 `socket(family)` 相等條件，其他參數條件、架構不符或其他 action 的規則會回報錯誤。amd64 實際 enforcement 已測過；arm64 目前可編譯 recorder/explainer/exporter，暫待原生硬體的 runtime injection 驗證。
+runtime profile 接受 SandSmith 匯出的 ALLOW/ERRNO 白名單 JSON；參數條件只接受 exporter 自己產生的 `socket(family)` 相等條件，其他參數條件、架構不符或其他 action 的規則會回報錯誤。amd64 實際 enforcement 已測過；arm64 可編譯 recorder/explainer/exporter，`run` 只支援 amd64。
 
 ## Runtime 層的進一步限制
 
@@ -77,7 +87,13 @@ runtime profile 接受 SandSmith 匯出的 ALLOW/ERRNO 白名單 JSON；參數�
 
 - **socket 只能開錄到的 address family**：錄製時記下 runtime 階段 `socket()` 的第一個參數（`runtime_socket_families`）。匯出時 runtime profile 改成每個 family 一條 `SCMP_CMP_EQ` 條件規則，launcher 的 BPF 也依此檢查（Z3 性質「socket outside recorded families cannot pass directly」）。舊 trace 沒有這個欄位時，socket 照舊不分 family。
 - **Landlock 網路規則**：錄製時記下所有 phase 的 `bind`、`connect` 目標 port（`net_ports`）。`sandsmith run` 在啟動目標之前，先讓自己的執行緒套用 Landlock（ABI 4 以上），只允許這些 TCP port；Landlock 會由子程序繼承，launcher 自己不會 bind/connect。錄到落在 kernel 臨時 port 範圍（`ip_local_port_range`）的 port 時，因為每次執行都不同，該方向標成 `bind_any`／`connect_any`，不做限制。UDP 不受 Landlock 管。
-- **Landlock 路徑規則**：錄製時記下任何 phase 建立、寫入、刪除檔案所在的目錄，以及 runtime 階段讀取檔案所在的目錄（`paths`）。`/proc/<自己的 pid>/…` 的讀取記成 `/proc/self/…`；`/proc` 底下一律不給寫入權（寫 `/proc/self/mem` 可以繞過 W^X），`/sys` 和 `/` 不記。Landlock 只作用在單一執行緒，所以 launcher 在每個 runtime 執行緒第一次進入 syscall 時注入 `landlock_restrict_self`，之後建立的執行緒和子程序會繼承。程序開始服務時，它的工作目錄也記成可寫入目錄：redis 的 `--dir` 這類設定，只在 BGSAVE 這種訓練沒跑到的功能才會在那裡寫檔。`/dev/shm`、`/dev/mqueue` 底下每次執行名稱都不同（例如 `PostgreSQL.<亂數>`），所以記錄整個目錄。注入時依路徑當下的種類決定權限：目錄保留目錄權限；一般檔案與裝置只給檔案權限；不存在的路徑，或 `/dev/stderr` 背後的 pipe 這類無法設規則的東西，就略過並印出 `SANDSMITH_LANDLOCK_RULE_SKIPPED`。少一條規則只會讓權限更小，所以略過不會放寬限制。有路徑規則時，runtime 層才另外放行 `openat`、`mkdirat`、`unlinkat`、`renameat2`、`truncate` 等路徑型 syscall（`recorder.LandlockPathCalls`），路徑由 Landlock 判斷。
+- **Landlock 路徑規則**：程序跨過切換點時才套用（上面第 6 步），初始化不受限制，設定檔改成在新目錄寫 log 也能啟動。（2026-12-20 試過在 exec 前就套用、初始化讀取記確切檔案的版本 v0.8.0：設定一改就啟動失敗，nginx 的 extended suite 全部誤擋，所以改回在切換時套用。）錄製時記下（`paths`）：
+  - `write`：任何 phase 建立、寫入、刪除檔案所在的目錄，以及程序開始服務時的工作目錄（redis 的 `--dir` 這類設定，只在 BGSAVE 這種訓練沒跑到的功能才會在那裡寫檔）。
+  - `read`：runtime 階段讀取檔案所在的目錄（檔案伺服器會讀訓練沒讀過的檔案）。
+  - `/proc/<自己的 pid>/…` 記成 `/proc/self/…`；別的程序的 `/proc/<pid>` 不記；`/proc` 底下一律不給寫入權（寫 `/proc/self/mem` 可以繞過 W^X）。`/dev/shm`、`/dev/mqueue` 底下每次執行名稱都不同（例如 `PostgreSQL.<亂數>`），所以記錄整個目錄。
+  - 套用時依路徑當下的種類決定權限：目錄保留目錄權限；一般檔案與裝置只給檔案權限。規則在目標程序裡開啟路徑，所以 `/proc/self` 指向該程序自己。錄製時存在、執行時不存在的路徑，以及 `/dev/stderr` 背後的 pipe 這類無法設規則的東西，略過並印出 `SANDSMITH_LANDLOCK_RULE_SKIPPED`（每個執行緒各印一次）。少一條規則只會讓權限更小。程式之後才建立的目錄，會落在已記錄的可寫父目錄底下。
+  - 有路徑規則時，runtime 層才另外放行 `openat`、`mkdirat`、`unlinkat`、`renameat2`、`truncate` 等路徑型 syscall（`recorder.LandlockPathCalls`），路徑由 Landlock 判斷。
+  - 已知限制：服務期間才寫的新目錄（log rotation 換到沒錄過的目錄）會被擋，例如 nginx extended suite 的 `nginx_log_rotation`。
 - **phase 依程序判斷**：每個 syscall 記在發出它的程序自己的 phase 底下。某個 worker 開始服務時，其他還在初始化的程序不會被算進 runtime。這和 runtime 層的安裝範圍一致（`TestPhaseFollowsProcess`）。
 - **`--allow-from` 的呼叫鏈檢查**：
   - 停下的位置必須是一條 `syscall` 指令。
@@ -85,12 +101,13 @@ runtime profile 接受 SandSmith 匯出的 ALLOW/ERRNO 白名單 JSON；參數�
   - 不符合時拒絕，並印出 `SANDSMITH_CALLCHAIN_REJECTED`。
   - call stack 上找不到允許的函式時，印出 `SANDSMITH_CALLCHAIN_NO_MATCH`，列出看到的 frame，方便判斷要補哪個函式。
   - 用任意 gadget 組成的 ROP chain 通常過不了這一關，但只用 call-preceded gadget 組成的 chain 仍然可以通過。
-- **CET shadow stack**：執行緒開了 shadow stack 時（`PTRACE_GETREGSET NT_X86_SHSTK` 讀得到 SSP），呼叫者改從 shadow stack 讀取，不再做 stack unwinding。ROP 偽造不了 shadow stack。不過本機 Ubuntu 24.04 的 glibc 2.39 不是以 CET 編譯，`GLIBC_TUNABLES=glibc.cpu.x86_shstk=on` 也不會啟用，所以目前只有自己用 `arch_prctl(ARCH_SHSTK_ENABLE)` 開啟的程式受惠（`TestAllowFromUsesShadowStack`）。
+  - notification 只帶 IP；SP 從 `/proc/<tid>/syscall` 讀，記憶體用 `process_vm_readv` 讀，不需要 ptrace。拿不到 RBP，所以以 frame pointer 求 CFA 的函式（Ubuntu 的 glibc 用 frame pointer 編譯，例如 `fork`）改從 stack 推回 RBP：SP 以上第一個能連成兩段 frame link 的位置（存的 RBP 在更高處、旁邊是 call 之後的返回位址）。函式自己存了 RBP 時，以它的 CFI 為準。
+- **CET shadow stack**：舊 ptrace launcher 會用 `PTRACE_GETREGSET NT_X86_SHSTK` 讀 shadow stack；notification 拿不到 SSP，這條已移除。本機 Ubuntu 24.04 的 glibc 2.39 不是以 CET 編譯，原本也只有自己開啟 shadow stack 的程式受惠。
 - **自動推薦 allow-from**：`sandsmith recommend --trace trace.json --runtime-profile runtime.json`。功能被擋時，錄一次跑過該功能的 trace，對每個不在 runtime 白名單裡的 runtime syscall，找出 call stack 上離它最近的主程式函式，輸出 `--allow-from FUNC=SYSCALL,...`。下列情況只會列在 stderr 的 `review:` 讓人確認，不會推薦：
   - execve、socket、ptrace 這類會給攻擊者新能力的 syscall。
   - 找不到主程式 frame 的 syscall。
   - fork 用的 `clone`（不帶 CLONE_THREAD）視為不在白名單內，會一起推薦。
-- **測試用的注入攻擊**（只給 bench 用）：設定 `SANDSMITH_TEST_ATTACKS=1` 時，launcher 收到 SIGUSR2 後，會在下一個 runtime 執行緒的 syscall entry 用 ptrace 注入 17 種攻擊加上 `open_sensitive`，結果以 `ATTACK name ret=… errno=…` 印到 stderr。這是給不吃 LD_PRELOAD 的靜態執行檔（caddy、etcd、nats、prometheus）用的。
+- **測試用的注入攻擊**（只給 bench 用）：設定 `SANDSMITH_TEST_ATTACKS=1` 時，launcher 收到 SIGUSR2 後，以 `PTRACE_SEIZE` 接上一個 runtime 執行緒，在它下一個 syscall entry 注入 17 種攻擊加上 `open_sensitive`，完成後 detach。注入的 syscall 和平常一樣經過 filter 與 launcher 判斷。結果以 `ATTACK name ret=… errno=…` 印到 stderr。這是給不吃 LD_PRELOAD 的靜態執行檔（caddy、etcd、nats、prometheus）用的。設定 `SANDSMITH_COLOR=1` 時，被拒絕（EPERM、EACCES）的行印成綠色，成功的印成紅色，給 k9s 這類 log 檢視器看（[demo](../demo/README.md)）。
 
 ## runtime.json 單獨使用的限制
 
@@ -98,11 +115,11 @@ runtime profile 接受 SandSmith 匯出的 ALLOW/ERRNO 白名單 JSON；參數�
 
 | 保護項目 | `sandsmith run` + 容器層 | 直接套用 `runtime.json` |
 | --- | --- | --- |
-| 階段與程序角色 | 跨過切換點的程序安裝 runtime 層，master 可保留容器層 | 全容器從啟動套用 |
+| 階段與程序角色 | 白名單外的呼叫在跨過切換點之前一律放行，master 不跨過就保留容器層的權限 | 全容器從啟動套用 |
 | `mmap`、`mprotect` | 禁止 `PROT_EXEC` | 名稱列入白名單時所有參數可通過 |
 | `clone` | 檢查 `CLONE_THREAD`，`clone3` 回 ENOSYS | 名稱列入白名單時不檢查 flags，未列入的 `clone3` 回 EPERM |
 | `--allow-from` | 白名單外的 syscall 依呼叫者與各函式清單判斷 | 白名單外的 syscall 一律回 EPERM |
-| 兩層疊加、TSYNC | 容器層及已安裝的 runtime 層共同限制，TSYNC 同步執行緒 | 單一靜態 profile |
+| 兩層疊加 | 容器層從啟動、runtime 層的 filter 從 exec 起共同限制，所有執行緒與子程序繼承；Landlock 路徑在切換時注入 | 單一靜態 profile |
 | `socket` family | 只放行錄到的 family | Docker 也會套用 JSON 裡的 `SCMP_CMP_EQ` 條件 |
 | Landlock port 與路徑 | launcher 套用；有路徑規則時才放行路徑型 syscall | `sandsmith_landlock_*` 欄位會被忽略；路徑型 syscall 不在白名單時一律 EPERM |
 
@@ -127,6 +144,6 @@ Redis 5.0.7 → 6.0.20 的 PR 差異顯示新增 prctl（bio.c:159、162、165�
 
 ## 後續
 
-Go eBPF backend 暫緩，產品主流程使用 ptrace；Python 版 CLI（recorder、explainer、exporter、verifier）已全部移除。
+Go eBPF backend 暫緩，錄製使用 ptrace，`run` 使用 seccomp user notification；Python 版 CLI（recorder、explainer、exporter、verifier）已全部移除。
 
 Go 函式庫包括 [x/sys/unix](https://pkg.go.dev/golang.org/x/sys/unix)、[go-seccomp-bpf syscall table](https://github.com/elastic/go-seccomp-bpf) 與 [Delve DWARF frame parser](https://pkg.go.dev/github.com/go-delve/delve/pkg/dwarf/frame)。

@@ -2,20 +2,18 @@
 
 package recorder
 
-import "errors"
+import (
+	"context"
+	"errors"
+)
 
-func installRuntime(_ int, _ syscallInfo, _, _ []int, _ bool) error {
-	return errors.New("ptrace runtime installation is currently supported on amd64")
-}
+// MaybeStage2 has no helper to run: enforcement is implemented on amd64.
+func MaybeStage2() {}
 
-func denySyscall(_ int) error {
-	return errors.New("ptrace runtime installation is currently supported on amd64")
-}
-
-func installLandlock(_ int, _ syscallInfo, _ []landlockRule, _ uint64) error {
-	return errors.New("ptrace runtime installation is currently supported on amd64")
+func Enforce(_ context.Context, _ Options) (*Trace, error) {
+	return nil, errors.New("runtime enforcement is implemented on amd64")
 }
 
 func injectAttacks(_ int, _ syscallInfo) ([]string, error) {
-	return nil, errors.New("ptrace runtime installation is currently supported on amd64")
+	return nil, errors.New("test attack injection is implemented on amd64")
 }

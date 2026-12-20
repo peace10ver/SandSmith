@@ -47,7 +47,7 @@
 - Fastify 的 test 是 file stream、HTTP pipelining、POST echo，沒有專門測 V8 JIT 的 test；JIT 是否在 phase transition 後建立可執行記憶體，要看 `degradation_signals` 與 launcher 的拒絕紀錄。
 - Jetty 與 RabbitMQ 的服務執行緒只呼叫 `accept`，不呼叫 `accept4`，所以 phase transition 設為 `accept`。Jetty 在錄製下 JVM 啟動約 55 秒，readiness 等候時間放寬到 180 秒。
 
-holdout 用凍結的 v7 規則（`output/sandsmith-v7`，sha256 前綴記在 `output/sandsmith-v7.sha`）跑三輪，結果見 [testing.md](testing.md)。
+holdout 用凍結的 v0.8.1（`output/sandsmith-v81`，seccomp user notification 加上切換時注入 Landlock，`sandsmith version` 印出版本，sha256 記在 `output/sandsmith-v81.sha256`）跑三輪，結果見 [testing.md](testing.md)。
 
 預估共 34 工程小時。選擇 Jetty 與 Fastify 是為了測量 JIT 在 phase transition 後建立可執行記憶體的合法行為。SandSmith 現有 BPF 會直接拒絕 executable mmap/mprotect，應記錄實際功能結果及 errno。RabbitMQ 則可檢驗 BEAM 與多型態工作程序。這些服務的失敗也應進入指標，人工放寬或改用其他 phase 定義後的結果須另外報告。
 

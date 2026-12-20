@@ -13,9 +13,17 @@ import (
 
 type registers map[uint64]uint64
 
+// readMemory reads another process's memory. It needs no ptrace stop, so
+// the notification supervisor can use it as well as the recorder.
+func readMemory(pid int, address uint64, buf []byte) (int, error) {
+	local := []unix.Iovec{{Base: &buf[0], Len: uint64(len(buf))}}
+	remote := []unix.RemoteIovec{{Base: uintptr(address), Len: len(buf)}}
+	return unix.ProcessVMReadv(pid, local, remote, 0)
+}
+
 func readWord(pid int, address uint64) (uint64, bool) {
 	var data [8]byte
-	n, err := unix.PtracePeekData(pid, uintptr(address), data[:])
+	n, err := readMemory(pid, address, data[:])
 	if err != nil || n != len(data) {
 		return 0, false
 	}
@@ -145,7 +153,7 @@ func unwindFramePointer(pid int, current registers) (registers, uint64, bool) {
 		return nil, 0, false
 	}
 	var data [16]byte
-	n, err := unix.PtracePeekData(pid, uintptr(fp), data[:])
+	n, err := readMemory(pid, fp, data[:])
 	if err != nil || n != len(data) {
 		return nil, 0, false
 	}
@@ -180,8 +188,14 @@ func (s *symbolizer) unwind(pid int, maps []mapping, ip, sp uint64, depth int) [
 		return frames
 	}
 	regs[stackRegister] = sp
+	return s.unwindFrom(pid, maps, frames, regs, depth)
+}
 
+// unwindFrom continues frames from the registers known at its last frame.
+// A missing register only stops rules that need it.
+func (s *symbolizer) unwindFrom(pid int, maps []mapping, frames []Frame, regs registers, depth int) []Frame {
 	for len(frames) < depth {
+		pc, _ := strconv.ParseUint(strings.TrimPrefix(frames[len(frames)-1].Address, "0x"), 16, 64)
 		current := frames[len(frames)-1]
 		var next registers
 		var ret uint64
@@ -202,8 +216,7 @@ func (s *symbolizer) unwind(pid int, maps []mapping, ip, sp uint64, depth int) [
 		if _, ok := findMapping(maps, ret-1); !ok {
 			break
 		}
-		pc = ret - 1
-		f := s.frame(maps, pc)
+		f := s.frame(maps, ret-1)
 		f.Unwind = method
 		frames = append(frames, f)
 		regs = next

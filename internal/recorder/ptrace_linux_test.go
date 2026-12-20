@@ -19,6 +19,29 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func TestMain(m *testing.M) {
+	MaybeStage2() // Enforce re-executes this test binary as its launch helper
+	os.Exit(m.Run())
+}
+
+// enforceTest runs a fixture under the runtime layer (sandsmith run).
+func enforceTest(t *testing.T, options Options) *Trace {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	trace, err := Enforce(ctx, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return trace
+}
+
+// markerSyscall makes a fixture's runtime_marker a getpgrp call, the
+// transition syscall of enforcement tests (run has no symbol breakpoints).
+const markerSyscall = `#include <unistd.h>
+#include <sys/syscall.h>
+__attribute__((noinline)) void runtime_marker(void) { syscall(SYS_getpgrp); }`
+
 func recordTest(t *testing.T, options Options) *Trace {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -189,7 +212,7 @@ func TestRuntimeFilterSynchronizesThreads(t *testing.T) {
 #include <errno.h>
 #include <sched.h>
 static atomic_int ready, denied;
-__attribute__((noinline)) void runtime_marker(void) { __asm__ volatile("" ::: "memory"); }
+` + markerSyscall + `
 static void *worker(void *arg) {
     while (!atomic_load(&ready)) sched_yield();
     if (syscall(SYS_getpid) == -1 && errno == EPERM) atomic_store(&denied, 1);
@@ -212,14 +235,14 @@ int main(void) {
 		t.Fatalf("compile: %v: %s", err, output)
 	}
 	info := architecture()
-	names := []string{"sched_yield", "futex", "exit", "exit_group", "rt_sigprocmask", "madvise", "munmap", "write", "close"}
+	names := []string{"sched_yield", "futex", "exit", "exit_group", "rt_sigprocmask", "madvise", "munmap", "write", "close", "rseq", "set_robust_list"}
 	ids := make([]int, 0, len(names))
 	for _, name := range names {
 		ids = append(ids, info.SyscallNames[name])
 	}
-	trace := recordTest(t, Options{Command: []string{executable}, TransitionFunc: "runtime_marker", RuntimeSyscalls: ids})
-	if trace.ExitCode != 0 || trace.RuntimeInstallations != 1 || trace.Tasks < 2 {
-		t.Fatalf("runtime TSYNC failed: exit %d, installs %d, tasks %d", trace.ExitCode, trace.RuntimeInstallations, trace.Tasks)
+	trace := enforceTest(t, Options{Command: []string{executable}, TransitionSyscall: "getpgrp", RuntimeSyscalls: ids})
+	if trace.ExitCode != 0 || trace.RuntimeInstallations != 1 {
+		t.Fatalf("runtime layer missing in a thread: exit %d, installs %d", trace.ExitCode, trace.RuntimeInstallations)
 	}
 }
 
@@ -238,7 +261,7 @@ func TestRuntimeFilterDeniesExecutableMemory(t *testing.T) {
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <unistd.h>
-__attribute__((noinline)) void runtime_marker(void) { __asm__ volatile("" ::: "memory"); }
+` + markerSyscall + `
 static int denied(long rc) { return rc == -1 && errno == EPERM; }
 int main(void) {
     runtime_marker();
@@ -262,7 +285,7 @@ int main(void) {
 	for _, name := range []string{"mmap", "mprotect", "munmap", "exit", "exit_group"} {
 		ids = append(ids, info.SyscallNames[name])
 	}
-	trace := recordTest(t, Options{Command: []string{executable}, TransitionFunc: "runtime_marker", RuntimeSyscalls: ids})
+	trace := enforceTest(t, Options{Command: []string{executable}, TransitionSyscall: "getpgrp", RuntimeSyscalls: ids})
 	if trace.ExitCode != 0 || trace.RuntimeInstallations != 1 {
 		t.Fatalf("W^X guard failed: exit %d, installs %d", trace.ExitCode, trace.RuntimeInstallations)
 	}
@@ -284,7 +307,7 @@ func TestRuntimeFilterAllowsThreadsNotProcesses(t *testing.T) {
 #include <signal.h>
 #include <sys/syscall.h>
 #include <unistd.h>
-__attribute__((noinline)) void runtime_marker(void) { __asm__ volatile("" ::: "memory"); }
+` + markerSyscall + `
 static void *worker(void *arg) { return arg; }
 int main(void) {
     pthread_t thread;
@@ -310,7 +333,7 @@ int main(void) {
 		"rseq", "rt_sigprocmask", "exit", "exit_group"} {
 		ids = append(ids, info.SyscallNames[name])
 	}
-	trace := recordTest(t, Options{Command: []string{executable}, TransitionFunc: "runtime_marker", RuntimeSyscalls: ids})
+	trace := enforceTest(t, Options{Command: []string{executable}, TransitionSyscall: "getpgrp", RuntimeSyscalls: ids})
 	if trace.ExitCode != 0 || trace.RuntimeInstallations != 1 {
 		t.Fatalf("thread-only clone guard failed: exit %d, installs %d", trace.ExitCode, trace.RuntimeInstallations)
 	}
@@ -367,7 +390,7 @@ int main(void) {
     return syscall(SYS_getppid) > 0 ? 0 : 4;        /* parent stays unfiltered */
 }
 `)
-	trace := recordTest(t, Options{Command: []string{executable}, TransitionSyscall: "getpgrp",
+	trace := enforceTest(t, Options{Command: []string{executable}, TransitionSyscall: "getpgrp",
 		RuntimeSyscalls: syscallIDs("getpgrp", "exit", "exit_group")})
 	if trace.ExitCode != 0 || trace.RuntimeInstallations != 1 {
 		t.Fatalf("per-process transition failed: exit %d, installs %d", trace.ExitCode, trace.RuntimeInstallations)
@@ -381,7 +404,7 @@ func TestAllowFromPermitsOnlyNamedCallers(t *testing.T) {
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
-__attribute__((noinline)) void runtime_marker(void) { __asm__ volatile("" ::: "memory"); }
+`+markerSyscall+`
 static int denied(long rc) { return rc == -1 && errno == EPERM; }
 __attribute__((noinline)) int feature(void) {      /* e.g. redis rdbSaveBackground */
     if (syscall(SYS_getppid) <= 0) return 0;
@@ -401,7 +424,7 @@ int main(void) {
     return 0;
 }
 `)
-	trace := recordTest(t, Options{Command: []string{executable}, TransitionFunc: "runtime_marker",
+	trace := enforceTest(t, Options{Command: []string{executable}, TransitionSyscall: "getpgrp",
 		RuntimeSyscalls: syscallIDs("exit", "exit_group"),
 		AllowFrom:       map[string][]string{"feature": {"getppid", "clone", "wait4", "set_robust_list"}}})
 	if trace.ExitCode != 0 || trace.RuntimeInstallations != 1 {
@@ -446,7 +469,7 @@ func TestRuntimeFilterAllowsOnlyFIONREADIoctl(t *testing.T) {
 #include <sys/ioctl.h>
 #include <sys/syscall.h>
 #include <unistd.h>
-__attribute__((noinline)) void runtime_marker(void) { __asm__ volatile("" ::: "memory"); }
+` + markerSyscall + `
 int main(void) {
     int fds[2], n = -1, on = 1;
     if (pipe(fds)) return 3;
@@ -468,7 +491,7 @@ int main(void) {
 	for _, name := range []string{"exit", "exit_group"} {
 		ids = append(ids, info.SyscallNames[name])
 	}
-	trace := recordTest(t, Options{Command: []string{executable}, TransitionFunc: "runtime_marker", RuntimeSyscalls: ids})
+	trace := enforceTest(t, Options{Command: []string{executable}, TransitionSyscall: "getpgrp", RuntimeSyscalls: ids})
 	if trace.ExitCode != 0 || trace.RuntimeInstallations != 1 {
 		t.Fatalf("ioctl guard failed: exit %d, installs %d", trace.ExitCode, trace.RuntimeInstallations)
 	}
@@ -508,7 +531,7 @@ func TestRuntimeThreadExitUnderWX(t *testing.T) {
 	dir := t.TempDir()
 	source, executable := filepath.Join(dir, "texit.c"), filepath.Join(dir, "texit")
 	code := []byte(`#include <pthread.h>
-__attribute__((noinline)) void runtime_marker(void) { __asm__ volatile("" ::: "memory"); }
+` + markerSyscall + `
 static void *worker(void *arg) { pthread_exit(0); }
 int main(void) {
     runtime_marker();
@@ -533,7 +556,7 @@ int main(void) {
 			ids = append(ids, id)
 		}
 	}
-	trace := recordTest(t, Options{Command: []string{executable}, TransitionFunc: "runtime_marker", RuntimeSyscalls: ids})
+	trace := enforceTest(t, Options{Command: []string{executable}, TransitionSyscall: "getpgrp", RuntimeSyscalls: ids})
 	if trace.ExitCode != 0 || trace.RuntimeInstallations != 1 {
 		t.Fatalf("pthread_exit under W^X failed: exit %d, installs %d", trace.ExitCode, trace.RuntimeInstallations)
 	}
@@ -552,7 +575,7 @@ func TestRuntimeFilterLimitsSocketFamilies(t *testing.T) {
 	code := []byte(`#include <errno.h>
 #include <sys/socket.h>
 #include <unistd.h>
-__attribute__((noinline)) void runtime_marker(void) { __asm__ volatile("" ::: "memory"); }
+` + markerSyscall + `
 int main(void) {
     runtime_marker();
     int inet = socket(AF_INET, SOCK_STREAM, 0);
@@ -572,11 +595,12 @@ int main(void) {
 	for _, name := range []string{"socket", "exit", "exit_group"} {
 		ids = append(ids, info.SyscallNames[name])
 	}
-	trace := recordTest(t, Options{Command: []string{executable}, TransitionFunc: "runtime_marker",
+	trace := enforceTest(t, Options{Command: []string{executable}, TransitionSyscall: "getpgrp",
 		RuntimeSyscalls: ids, SocketFamilies: []int{unix.AF_INET}})
 	if trace.ExitCode != 0 || trace.RuntimeInstallations != 1 {
 		t.Fatalf("socket family guard failed: exit %d, installs %d", trace.ExitCode, trace.RuntimeInstallations)
 	}
+	trace = recordTest(t, Options{Command: []string{executable}, TransitionSyscall: "getpgrp"})
 	if !reflect.DeepEqual(trace.RuntimeSocketFamilies, []int{unix.AF_UNIX, unix.AF_INET}) {
 		t.Fatalf("recorded runtime socket families %v", trace.RuntimeSocketFamilies)
 	}
@@ -594,6 +618,7 @@ func TestLandlockNetLimitsPorts(t *testing.T) {
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <sys/syscall.h>
 static int tcp(int port, int do_bind) {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
@@ -603,6 +628,7 @@ static int tcp(int port, int do_bind) {
     return rc == 0 ? 0 : saved;
 }
 int main(void) {
+    syscall(SYS_getpgrp);                          /* transition: serve from here */
     /* All four always run, so a plain recording sees every port. */
     int bad = (tcp(27011, 1) != 0)                 /* recorded bind port */
             | (tcp(27012, 1) != EACCES) << 1       /* other bind port */
@@ -628,7 +654,8 @@ int main(void) {
 	}
 	done := make(chan result)
 	go func() { // a fresh goroutine, so the restricted thread dies with it
-		trace, err := Record(context.Background(), Options{Command: []string{executable}, Duration: 10 * time.Second,
+		trace, err := Enforce(context.Background(), Options{Command: []string{executable}, Duration: 10 * time.Second,
+			TransitionSyscall: "getpgrp", RuntimeSyscalls: syscallIDs("socket", "bind", "connect", "close", "exit", "exit_group"),
 			LandlockNet: &NetPorts{Bind: []int{27011}, Connect: []int{27013}}})
 		done <- result{trace, err}
 	}()
@@ -680,28 +707,29 @@ int main(void) {
 	}
 }
 
-func TestLandlockPathsConfineRuntimeThreads(t *testing.T) {
-	if runtime.GOARCH != "amd64" {
-		t.Skip("runtime filter injection implemented on amd64")
-	}
+func TestLandlockPathsConfineProgram(t *testing.T) {
 	if _, err := landlockHandled(); err != nil {
 		t.Skip(err)
 	}
-	gcc, err := exec.LookPath("gcc")
-	if err != nil {
-		t.Skip("gcc is required for the fixture")
+	dir, other := t.TempDir(), t.TempDir()
+	data, conf, private := filepath.Join(dir, "data"), filepath.Join(other, "etc", "app.conf"), filepath.Join(other, "private")
+	secret := filepath.Join(private, "secret")
+	for _, file := range []string{conf, secret} {
+		if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte("x"), 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	dir := t.TempDir()
-	data := filepath.Join(dir, "data")
-	source, executable := filepath.Join(dir, "files.c"), filepath.Join(dir, "files")
-	code := []byte(`#include <errno.h>
+	executable := buildFixture(t, "files", `#include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <sys/stat.h>
 #include <unistd.h>
-__attribute__((noinline)) void runtime_marker(void) { __asm__ volatile("" ::: "memory"); }
-static const char *data;
+`+markerSyscall+`
+static const char *secret;
 static int go, thread_result = -1;
 static int try_open(const char *path, int flags) {
     int fd = open(path, flags, 0600);
@@ -711,44 +739,49 @@ static int try_open(const char *path, int flags) {
 }
 static void *other(void *arg) {           /* exists before the transition */
     while (!__atomic_load_n(&go, __ATOMIC_SEQ_CST)) usleep(1000);
-    thread_result = try_open("/etc/passwd", O_RDONLY);
+    thread_result = try_open(secret, O_RDONLY);
     return arg;
 }
-int main(int argc, char **argv) {
+int main(int argc, char **argv) {         /* data dir, configuration file, secret file */
     char path[4096];
-    data = argv[1];
+    const char *data = argv[1], *conf = argv[2];
+    secret = argv[3];
     pthread_t thread;
     if (pthread_create(&thread, 0, other, 0)) return 2;
     mkdir(data, 0700);
     snprintf(path, sizeof path, "%s/init", data);
     if (try_open(path, O_WRONLY | O_CREAT)) return 3;          /* init writes the data dir */
+    if (try_open(conf, O_RDONLY)) return 4;                     /* init reads its configuration */
     runtime_marker();
-    if (try_open("/proc/self/stat", O_RDONLY)) return 4;        /* recorded as /proc/self */
+    if (try_open("/proc/self/stat", O_RDONLY)) return 5;        /* recorded as /proc/self */
     snprintf(path, sizeof path, "%s/new", data);
     int bad = (try_open(path, O_WRONLY | O_CREAT) != 0)         /* new file in the data dir */
             | (unlink(path) != 0) << 1
-            | (try_open("/etc/passwd", O_RDONLY) == 0) << 2;   /* reading elsewhere fails */
+            | (try_open(secret, O_RDONLY) == 0) << 2;          /* reading elsewhere fails */
     __atomic_store_n(&go, 1, __ATOMIC_SEQ_CST);
     pthread_join(thread, 0);
     bad |= (thread_result == 0) << 3;                           /* in every thread */
     return bad;
 }
-`)
-	if err := os.WriteFile(source, code, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if output, err := exec.Command(gcc, "-O0", "-pthread", source, "-o", executable).CombinedOutput(); err != nil {
-		t.Fatalf("compile: %v: %s", err, output)
-	}
-	trace := recordTest(t, Options{Command: []string{executable, data}, TransitionFunc: "runtime_marker"})
+`, "-pthread")
+	command := []string{executable, data, conf, secret}
+	trace := recordTest(t, Options{Command: command, TransitionSyscall: "getpgrp"})
 	cwd, _ := os.Getwd()
-	if !slices.Contains(trace.Paths.Write, data) || !slices.Contains(trace.Paths.Read, "/etc") ||
-		!slices.Contains(trace.Paths.Read, "/proc/self") || !slices.Contains(trace.Paths.Write, cwd) {
-		t.Fatalf("recorded paths %+v (working directory %s)", trace.Paths, cwd)
+	p := trace.Paths
+	if !slices.Contains(p.Write, data) || !slices.Contains(p.Write, cwd) ||
+		slices.Contains(p.Read, filepath.Dir(conf)) || !slices.Contains(p.Read, private) || !slices.Contains(p.Read, "/proc/self") {
+		t.Fatalf("recorded paths %+v (working directory %s)", p, cwd)
 	}
 	if err := os.RemoveAll(data); err != nil {
 		t.Fatal(err)
 	}
+	// The recorded secret read is left out on purpose. A pipe behind
+	// /dev/stderr, a regular file with directory rights and a missing path
+	// must be dropped, not fail the run.
+	paths := *p
+	paths.Read = slices.DeleteFunc(slices.Clone(p.Read), func(path string) bool { return path == private })
+	paths.Write = append(slices.Clone(p.Write), "/dev/stderr")
+	paths.Read = append(paths.Read, executable, filepath.Join(dir, "missing"))
 	info := architecture()
 	ids := []int{}
 	for _, name := range RuntimeTestBase {
@@ -756,14 +789,9 @@ int main(int argc, char **argv) {
 			ids = append(ids, number)
 		}
 	}
-	// Only the data directory: the recorded /etc read is left out on purpose.
-	trace = recordTest(t, Options{Command: []string{executable, data}, TransitionFunc: "runtime_marker",
-		// A regular file with directory rights (apache's .htaccess probes), a pipe
-		// behind /dev/stderr and a missing path must be dropped, not fail the run.
-		RuntimeSyscalls: ids, LandlockPaths: &FilePaths{Write: []string{data, "/dev/stderr"},
-			Read: []string{"/proc/self", executable, filepath.Join(dir, "missing")}}})
+	trace = enforceTest(t, Options{Command: command, TransitionSyscall: "getpgrp", RuntimeSyscalls: ids, LandlockPaths: &paths})
 	if trace.ExitCode != 0 {
-		t.Fatalf("Landlock path rules failed: exit %d (bit 0-1 data dir, 2 main thread read, 3 other thread read)", trace.ExitCode)
+		t.Fatalf("Landlock path rules failed: exit %d (2-5 initialization, bit 0-1 data dir, 2 main thread read, 3 other thread read)", trace.ExitCode)
 	}
 }
 
@@ -782,7 +810,7 @@ func TestInjectedAttacksUnderRuntimeLayer(t *testing.T) {
 	dir := t.TempDir()
 	source, executable := filepath.Join(dir, "idle.c"), filepath.Join(dir, "idle")
 	code := []byte(`#include <time.h>
-__attribute__((noinline)) void runtime_marker(void) { __asm__ volatile("" ::: "memory"); }
+` + markerSyscall + `
 int main(void) {
     runtime_marker();
     struct timespec tick = {0, 20000000};
@@ -806,7 +834,7 @@ int main(void) {
 		time.Sleep(200 * time.Millisecond)
 		syscall.Kill(os.Getpid(), syscall.SIGUSR2) //nolint:errcheck // the recorder catches it
 	}()
-	trace := recordTest(t, Options{Command: []string{executable}, TransitionFunc: "runtime_marker", RuntimeSyscalls: ids})
+	trace := enforceTest(t, Options{Command: []string{executable}, TransitionSyscall: "getpgrp", RuntimeSyscalls: ids})
 	results := strings.Join(trace.attackLines, "\n")
 	for _, want := range []string{"ATTACK execve ret=-1 errno=1", "ATTACK socket_inet ret=-1 errno=1",
 		"ATTACK open_sensitive ret=-1 errno=1", "ATTACK done"} {
@@ -819,54 +847,50 @@ int main(void) {
 	}
 }
 
-func TestAllowFromUsesShadowStack(t *testing.T) {
-	if runtime.GOARCH != "amd64" {
-		t.Skip("CET shadow stack is x86-64 only")
-	}
-	gcc, err := exec.LookPath("gcc")
-	if err != nil {
-		t.Skip("gcc is required for the fixture")
-	}
-	dir := t.TempDir()
-	source, executable := filepath.Join(dir, "cet.c"), filepath.Join(dir, "cet")
-	// No frame pointers or unwind tables: only the shadow stack names the caller.
-	// main enables the shadow stack itself and never returns (that would fault).
-	code := []byte(`#include <errno.h>
-#include <sys/syscall.h>
-static inline long raw0(long n) { long r; __asm__ volatile("syscall" : "=a"(r) : "a"(n) : "rcx", "r11", "memory"); return r; }
-__attribute__((noinline)) void runtime_marker(void) { __asm__ volatile("" ::: "memory"); }
-__attribute__((noinline)) long wrapper(void) { return raw0(SYS_getppid); }  /* like a libc wrapper */
-__attribute__((noinline)) long allowed_caller(void) { return wrapper(); }
-__attribute__((noinline)) long other_caller(void) { return wrapper(); }
-int main(void) {
-    long r;
-    __asm__ volatile("syscall" : "=a"(r) : "a"(SYS_arch_prctl), "D"(0x5001), "S"(1) : "rcx", "r11", "memory"); /* ARCH_SHSTK_ENABLE */
-    int code = 77;
-    if (r == 0) {
-        runtime_marker();
-        long a = allowed_caller(), b = other_caller();
-        code = (a <= 0) | (b != -EPERM) << 1;
-    }
-    __asm__ volatile("syscall" :: "a"(SYS_exit_group), "D"(code) : "rcx", "r11", "memory");
-    __builtin_unreachable();
-}
-`)
-	if err := os.WriteFile(source, code, 0600); err != nil {
+func TestPathAtMappingEnd(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "conf")
+	if err := os.WriteFile(file, []byte("x"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if output, err := exec.Command(gcc, "-O1", "-fno-optimize-sibling-calls", "-fomit-frame-pointer", "-fno-asynchronous-unwind-tables", "-fno-unwind-tables",
-		source, "-o", executable).CombinedOutput(); err != nil {
-		t.Fatalf("compile: %v: %s", err, output)
+	// Like argv at the top of the stack: the path ends right before an unmapped page.
+	executable := buildFixture(t, "edge", `#include <fcntl.h>
+#include <string.h>
+#include <sys/mman.h>
+`+markerSyscall+`
+int main(int argc, char **argv) {
+    runtime_marker();                     /* serving-phase reads are recorded by directory */
+    char *page = mmap(0, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    munmap(page + 4096, 4096);
+    size_t n = strlen(argv[1]) + 1;
+    char *path = memcpy(page + 4096 - n, argv[1], n);
+    return open(path, O_RDONLY) < 0;
+}
+`)
+	trace := recordTest(t, Options{Command: []string{executable, file}, TransitionSyscall: "getpgrp"})
+	if trace.ExitCode != 0 || !slices.Contains(trace.Paths.Read, filepath.Dir(file)) {
+		t.Fatalf("exit %d, reads %v", trace.ExitCode, trace.Paths.Read)
 	}
-	info := architecture()
-	ids := []int{info.SyscallNames["exit_group"], info.SyscallNames["exit"]}
-	trace := recordTest(t, Options{Command: []string{executable}, TransitionFunc: "runtime_marker", RuntimeSyscalls: ids,
-		AllowFrom: map[string][]string{"allowed_caller": {"getppid"}}})
-	if trace.ExitCode == 77 {
-		t.Skip("this CPU or kernel cannot enable a user shadow stack")
-	}
-	if trace.ExitCode != 0 || trace.shadowStackChecks == 0 {
-		t.Fatalf("shadow-stack caller check: exit %d (bit 0 allowed caller denied, bit 1 other caller allowed), shadow stack decisions %d",
-			trace.ExitCode, trace.shadowStackChecks)
+}
+
+func TestInjectedAttacksUnderRecord(t *testing.T) {
+	// Unconfined baselines of static targets: the same hook under record.
+	executable := buildFixture(t, "idle", `#include <time.h>
+`+markerSyscall+`
+int main(void) {
+    runtime_marker();
+    struct timespec tick = {0, 20000000};
+    for (int i = 0; i < 50; i++) nanosleep(&tick, 0);
+    return 0;
+}
+`)
+	t.Setenv("SANDSMITH_TEST_ATTACKS", "1")
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		syscall.Kill(os.Getpid(), syscall.SIGUSR2) //nolint:errcheck // the recorder catches it
+	}()
+	trace := recordTest(t, Options{Command: []string{executable}, TransitionSyscall: "getpgrp"})
+	results := strings.Join(trace.attackLines, "\n")
+	if !strings.Contains(results, "ATTACK socket_inet ret=") || strings.Contains(results, "ATTACK socket_inet ret=-1") || !strings.Contains(results, "ATTACK done") {
+		t.Fatalf("unconfined attacks should run and succeed:\n%s", results)
 	}
 }

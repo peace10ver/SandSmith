@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"unsafe"
@@ -113,28 +114,15 @@ func allowNumber(number int) []unix.SockFilter {
 	}
 }
 
-const denyEPERM = unix.SECCOMP_RET_ERRNO | uint32(unix.EPERM)
-
-// denySyscall skips the syscall at a seccomp stop and makes it return EPERM.
-func denySyscall(pid int) error {
-	var regs unix.PtraceRegs
-	if err := unix.PtraceGetRegs(pid, &regs); err != nil {
-		return err
-	}
-	regs.Orig_rax = math.MaxUint64
-	regs.Rax = ^uint64(unix.EPERM) + 1 // -EPERM
-	return unix.PtraceSetRegs(pid, &regs)
-}
-
-// RuntimeFilterBytes makes an architecture-checked classic seccomp BPF allowlist.
-// Each syscall has a local two-instruction match, avoiding jump-length limits.
-// With traceRest, calls outside the allowlist go to the launcher (SECCOMP_RET_TRACE)
-// to be judged by call stack instead of failing outright.
-func RuntimeFilterBytes(numbers, socketFamilies []int, traceRest bool) []byte {
-	rest := denyEPERM
-	if traceRest {
-		rest = unix.SECCOMP_RET_TRACE
-	}
+// RuntimeFilterBytes makes the architecture-checked classic seccomp BPF that
+// sandsmith run installs before exec. It allows the runtime allowlist
+// directly and hands everything else to the supervisor (SECCOMP_RET_USER_NOTIF),
+// which knows each process's phase: it lets initialization proceed and judges
+// serving-phase calls. Calls in notify always go to the supervisor (the
+// transition syscall, so it sees every process cross it, and execve). Each
+// syscall has a local two-instruction match, avoiding jump-length limits.
+func RuntimeFilterBytes(numbers, socketFamilies, notify []int) []byte {
+	const rest = unix.SECCOMP_RET_USER_NOTIF
 	instructions := []unix.SockFilter{
 		{Code: unix.BPF_LD | unix.BPF_W | unix.BPF_ABS, K: 4},
 		{Code: unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K, Jt: 1, K: unix.AUDIT_ARCH_X86_64},
@@ -155,12 +143,14 @@ func RuntimeFilterBytes(numbers, socketFamilies []int, traceRest bool) []byte {
 		unix.SockFilter{Code: unix.BPF_RET | unix.BPF_K, K: unix.SECCOMP_RET_ALLOW},
 		unix.SockFilter{Code: unix.BPF_LD | unix.BPF_W | unix.BPF_ABS, K: 0})
 	for _, number := range numbers {
+		if slices.Contains(notify, number) {
+			continue
+		}
 		switch number {
 		case unix.SYS_MMAP, unix.SYS_MPROTECT:
-			// W^X guard: the serving phase may manage memory but never make it
-			// executable, so allowing allocations does not open fileless payloads.
-			// Never traced: no call site may create executable memory.
-			instructions = append(instructions, argGuard(number, 2, unix.PROT_EXEC, false, denyEPERM)...)
+			// W^X guard: only non-executable memory passes directly; the
+			// supervisor denies executable memory to serving processes.
+			instructions = append(instructions, argGuard(number, 2, unix.PROT_EXEC, false, rest)...)
 		case unix.SYS_SOCKET:
 			if len(socketFamilies) == 0 {
 				instructions = append(instructions, allowNumber(number)...)
@@ -179,8 +169,8 @@ func RuntimeFilterBytes(numbers, socketFamilies []int, traceRest bool) []byte {
 				unix.SockFilter{Code: unix.BPF_RET | unix.BPF_K, K: rest},
 				unix.SockFilter{Code: unix.BPF_RET | unix.BPF_K, K: unix.SECCOMP_RET_ALLOW})
 		case unix.SYS_CLONE:
-			// Threads only: a thread shares this process and inherits its filter;
-			// creating a new process (no CLONE_THREAD) stays denied.
+			// Threads only: a thread shares this process; creating a new
+			// process (no CLONE_THREAD) goes to the supervisor.
 			instructions = append(instructions, argGuard(number, 0, unix.CLONE_THREAD, true, rest)...)
 		default:
 			instructions = append(instructions, allowNumber(number)...)
@@ -195,46 +185,6 @@ func RuntimeFilterBytes(numbers, socketFamilies []int, traceRest bool) []byte {
 		binary.LittleEndian.PutUint32(data[off+4:], ins.K)
 	}
 	return data
-}
-
-// installRuntime stops the pending application syscall, installs an additional
-// seccomp filter in its thread group using TSYNC, then rewinds to replay the
-// application syscall under the new filter. Errors are fatal to the tracee.
-func installRuntime(pid int, info syscallInfo, numbers, socketFamilies []int, traceRest bool) error {
-	if len(numbers) == 0 || len(numbers) > 2000 {
-		return fmt.Errorf("invalid runtime allowlist size %d", len(numbers))
-	}
-	return inject(pid, info, func(original unix.PtraceRegs) error {
-		program := RuntimeFilterBytes(numbers, socketFamilies, traceRest)
-		address, err := remoteSyscall(pid, original, unix.SYS_MMAP,
-			[6]uint64{0, uint64(16 + len(program)), unix.PROT_READ | unix.PROT_WRITE, unix.MAP_PRIVATE | unix.MAP_ANONYMOUS, math.MaxUint64, 0})
-		if err != nil {
-			return err
-		}
-		// struct sock_fprog on amd64: uint16 len, alignment padding, pointer.
-		data := make([]byte, 16+len(program))
-		binary.LittleEndian.PutUint16(data, uint16(len(program)/8))
-		binary.LittleEndian.PutUint64(data[8:], address+16)
-		copy(data[16:], program)
-		if n, err := unix.PtracePokeData(pid, uintptr(address), data); err != nil || n != len(data) {
-			return fmt.Errorf("write runtime filter into tracee: %d bytes, %v", n, err)
-		}
-		if _, err := remoteSyscall(pid, original, unix.SYS_PRCTL, [6]uint64{unix.PR_SET_NO_NEW_PRIVS, 1}); err != nil {
-			return err
-		}
-		result, err := remoteSyscall(pid, original, unix.SYS_SECCOMP,
-			[6]uint64{unix.SECCOMP_SET_MODE_FILTER, unix.SECCOMP_FILTER_FLAG_TSYNC, address})
-		if err != nil {
-			return err
-		}
-		if result != 0 {
-			return fmt.Errorf("seccomp TSYNC failed at thread %d", result)
-		}
-		// The memory holding the filter is no longer needed, but munmap might
-		// itself be denied by the new runtime policy. Leave the bounded mapping
-		// until process exit instead of expanding the runtime allowlist.
-		return nil
-	})
 }
 
 // installLandlock confines one thread (Landlock is per thread) to the rules.
@@ -298,6 +248,7 @@ func installLandlock(pid int, info syscallInfo, rules []landlockRule, handled ui
 
 // inject cancels the pending syscall entry, runs body with the tracee stopped
 // at a syscall instruction, then rewinds so the cancelled syscall is replayed.
+// Used for Landlock at the transition and the test attack hook.
 func inject(pid int, info syscallInfo, body func(original unix.PtraceRegs) error) (err error) {
 	var original unix.PtraceRegs
 	if err := unix.PtraceGetRegs(pid, &original); err != nil {

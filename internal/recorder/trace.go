@@ -2,9 +2,11 @@
 package recorder
 
 import (
+	"fmt"
 	"os"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -89,10 +91,9 @@ type Trace struct {
 	// NetPorts are the IPv4/IPv6 ports passed to bind and connect in any phase
 	// (nil in traces recorded before they were collected).
 	NetPorts *NetPorts `json:"net_ports,omitempty"`
-	// Paths are the directories the program wrote in, and read in while serving (nil in older traces).
-	Paths             *FilePaths `json:"paths,omitempty"`
-	attackLines       []string   // test-only injected attack results
-	shadowStackChecks int        // --allow-from decisions taken from the CET shadow stack
+	// Paths are the files and directories the program used (nil in older traces).
+	Paths       *FilePaths `json:"paths,omitempty"`
+	attackLines []string   // test-only injected attack results
 }
 
 func (t *Trace) computeSummary() {
@@ -153,4 +154,28 @@ func insertSortedString(values []string, value string) []string {
 		values = slices.Insert(values, index, value)
 	}
 	return values
+}
+
+// printAttackLines writes the test hook's results to stderr. With
+// SANDSMITH_COLOR=1 (for log viewers such as k9s) a call the layers refused
+// (EPERM, EACCES) is green, one that succeeded is red, other failures plain.
+func printAttackLines(lines []string) {
+	color := os.Getenv("SANDSMITH_COLOR") == "1"
+	for _, line := range lines {
+		fmt.Fprintln(os.Stderr, colorAttack(line, color))
+	}
+}
+
+func colorAttack(line string, color bool) string {
+	fields := strings.Fields(line)
+	if !color || len(fields) != 4 || fields[0] != "ATTACK" || fields[1] == "write_existing_socket" {
+		return line // the existing-socket write is expected to work: it is the control
+	}
+	switch {
+	case fields[3] == "errno=1" || fields[3] == "errno=13":
+		return "\x1b[32m" + line + "\x1b[0m"
+	case !strings.HasPrefix(fields[2], "ret=-"):
+		return "\x1b[31m" + line + "\x1b[0m"
+	}
+	return line
 }

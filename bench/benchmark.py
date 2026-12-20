@@ -280,7 +280,7 @@ def run_probe(image, profile, probe, runtime_profile=None, launcher=None):
     mounts = []
     if runtime_profile is not None:
         mounts, command = layer_command(launcher, runtime_profile, command,
-                                        ["--transition-func", "probe_main"])
+                                        ["--transition-syscall", "write"])  # the wrapper's PROBE_READY write
     try:
         process = docker("run", "--name", name, "--network=none", *policy_options(profile),
                          *mounts, image, *command, check=False, timeout=15)

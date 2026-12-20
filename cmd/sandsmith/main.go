@@ -45,7 +45,7 @@ func record(args []string, enforcing bool) (int, error) {
 		name, defaultOutput, defaultDepth = "run", "", 0
 	}
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
-	backend := flags.String("backend", "ptrace", "recording backend")
+	backend := flags.String("backend", "ptrace", "recording backend (run always enforces with seccomp user notification)")
 	output := flags.String("output", defaultOutput, "legacy-compatible raw trace JSON destination")
 	explainedOutput := flags.String("explained-output", "", "optional rich Go explained trace JSON destination")
 	runtimePath := flags.String("runtime-profile", "", "runtime allowlist installed at the phase transition (run)")
@@ -54,7 +54,7 @@ func record(args []string, enforcing bool) (int, error) {
 	basePath := flags.String("base-syscalls", "", "optional JSON file containing OCI base syscall names")
 	duration := flags.Duration("duration", 0, "recording limit (e.g. 10s); 0 waits for target exit")
 	transitionSyscall := flags.String("transition-syscall", "", "switch phase on first entry to this syscall")
-	transitionFunc := flags.String("transition-func", "", "switch phase at an ELF function symbol (amd64)")
+	transitionFunc := flags.String("transition-func", "", "switch phase at an ELF function symbol (record only, amd64)")
 	transitionAfter := flags.Duration("transition-after", 0, "switch phase after elapsed time")
 	stackDepth := flags.Int("stack-depth", defaultDepth, "maximum number of user stack frames; 0 disables stacks")
 	allowFrom := map[string][]string{}
@@ -114,11 +114,16 @@ func record(args []string, enforcing bool) (int, error) {
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	trace, err := recorder.Record(ctx, recorder.Options{
+	options := recorder.Options{
 		Command: flags.Args(), Duration: *duration, TransitionSyscall: *transitionSyscall,
 		TransitionFunc: *transitionFunc, TransitionAfter: *transitionAfter, StackDepth: *stackDepth, Stdout: stdout, RuntimeSyscalls: runtimeIDs, SocketFamilies: socketFamilies, LandlockNet: landlockNet, LandlockPaths: landlockPaths,
 		AllowFrom: allowFrom,
-	})
+	}
+	run := recorder.Record
+	if enforcing {
+		run = recorder.Enforce // seccomp user notification; recording stays on ptrace
+	}
+	trace, err := run(ctx, options)
 	if err != nil {
 		return 1, err
 	}
@@ -145,8 +150,13 @@ func record(args []string, enforcing bool) (int, error) {
 			return 1, err
 		}
 	}
-	fmt.Fprintf(os.Stderr, "Recorded %d syscalls, %d task(s), %d process(es); stop=%s; trace=%s\n",
-		trace.Summary.TotalUniqueSyscalls, trace.Tasks, trace.Processes, trace.StopReason, *output)
+	if enforcing {
+		fmt.Fprintf(os.Stderr, "Ran under the runtime layer: %d serving process(es); stop=%s; exit=%d\n",
+			trace.RuntimeInstallations, trace.StopReason, trace.ExitCode)
+	} else {
+		fmt.Fprintf(os.Stderr, "Recorded %d syscalls, %d task(s), %d process(es); stop=%s; trace=%s\n",
+			trace.Summary.TotalUniqueSyscalls, trace.Tasks, trace.Processes, trace.StopReason, *output)
+	}
 	if trace.StopReason == "exit" && trace.ExitCode >= 0 {
 		return trace.ExitCode, nil
 	}
@@ -308,9 +318,13 @@ func explain(args []string) error {
 	return profile.WriteText(*report, profile.MarkdownReport(trace))
 }
 
+// version is set at build time: go build -ldflags "-X main.version=v0.8.1".
+var version = "dev"
+
 func main() {
+	recorder.MaybeStage2() // returns unless this process is run's launch helper
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "Usage: sandsmith <record|explain|export|run|diff|recommend> [options]")
+		fmt.Fprintln(os.Stderr, "Usage: sandsmith <record|explain|export|run|diff|recommend|version> [options]")
 		os.Exit(1)
 	}
 	var err error
@@ -328,8 +342,10 @@ func main() {
 		err = diff(os.Args[2:])
 	case "recommend":
 		err = recommend(os.Args[2:])
+	case "version", "--version":
+		fmt.Println("sandsmith", version)
 	case "help", "-h", "--help":
-		fmt.Println("Usage: sandsmith <record|explain|export|run|diff|recommend> [options]")
+		fmt.Println("Usage: sandsmith <record|explain|export|run|diff|recommend|version> [options]")
 	default:
 		err = fmt.Errorf("unknown command %q", os.Args[1])
 	}

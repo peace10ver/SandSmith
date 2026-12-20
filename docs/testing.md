@@ -6,7 +6,7 @@
 
 | 層級 | 位置 | 測什麼 | 需要 root |
 |---|---|---|---|
-| Go 單元測試（15 項） | `internal/profile/`、`internal/recorder/` | profile 匯出與兩層拆分、未知 syscall 與參數過濾的拒絕、diff 保留原始碼 frame、子行程追蹤與切換點、PIE symbol 切換、原始碼歸因、TSYNC 套到所有執行緒、W^X 與只能開執行緒的參數檢查、只有跨過切換點的程序才套 runtime 層、`--allow-from` 依呼叫位置放行且只放行該函式清單內的 syscall、重疊 maps 的解析 | 否 |
+| Go 單元測試（15 項） | `internal/profile/`、`internal/recorder/` | profile 匯出與兩層拆分、未知 syscall 與參數過濾的拒絕、diff 保留原始碼 frame、子行程追蹤與切換點、PIE symbol 切換、原始碼歸因、runtime 層涵蓋所有執行緒、W^X 與只能開執行緒的參數檢查、只有跨過切換點的程序才套 runtime 層、`--allow-from` 依呼叫位置放行且只放行該函式清單內的 syscall、重疊 maps 的解析 | 否 |
 | Python 單元測試（9 項） | `bench/test_benchmark.py` | strace 解析、白名單計數、啟動失敗不能算成攔截、spoc 匯入驗證、errno 判讀、程序內攻擊的判定與攻擊鏈 | 否 |
 | 功能測試（誤擋率） | `bench/workloads/` | 每支程式用 train 負載錄製，再用一組沒錄過的 test 負載測試 | 否 |
 | 攻擊探針 | `probes/`、`bench/common/probe_wrapper.c` | 5 支獨立程式（execve、ptrace、TCP、unix socket、mount），在 profile 下執行 | 否 |
@@ -183,7 +183,7 @@ bench 每列新增 `degradation_signals`（summary.md 的 `degradation` 欄是�
 ### 其他新增的測試
 
 - **redis replica**：擴充 suite 新增 `redis_replica_sync`。client 扮演 replica 送 `PSYNC ? -1`，master 要 fork 並送出含指定 key 的 RDB snapshot。兩版 unconfined 都通過。
-- **靜態 Go 執行檔的程序內攻擊**：caddy、etcd、nats、prometheus 改由 launcher 用 ptrace 注入攻擊（見 go-recorder.md）。caddy 2.8.4 的試跑（`output/bench-caddy-inject-smoke/`）：SandSmith 17/17 攔截，RuntimeDefault 6/17（35.29%）。
+- **靜態 Go 執行檔的程序內攻擊**：caddy、etcd、nats、prometheus 改由 launcher 用 ptrace 注入攻擊（見 go-recorder.md；notification 版以 `PTRACE_SEIZE` 暫時接上）。caddy 2.8.4 的試跑（`output/bench-caddy-inject-smoke/`）：SandSmith 17/17 攔截，RuntimeDefault 6/17（35.29%）。
 - **runtime overhead**：`--runtime-overhead` 量 train 負載在 launcher 下和不在 launcher 下的時間（各 3 輪取中位數），輸出 `runtime_overhead_pct`。
 
 ## 版本回歸：舊 profile 會不會擋住升級，CI 看不看得到

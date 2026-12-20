@@ -4,7 +4,6 @@ package recorder
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
@@ -12,7 +11,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -30,8 +28,7 @@ const (
 	waitOptions  = unix.WALL | unix.WNOTHREAD
 	traceOptions = unix.PTRACE_O_TRACESYSGOOD | unix.PTRACE_O_TRACECLONE |
 		unix.PTRACE_O_TRACEFORK | unix.PTRACE_O_TRACEVFORK | unix.PTRACE_O_TRACEEXEC |
-		unix.PTRACE_O_EXITKILL | unix.PTRACE_O_TRACESECCOMP
-	syscallSeccomp = 3 // PTRACE_SYSCALL_INFO_SECCOMP
+		unix.PTRACE_O_EXITKILL
 	allowFromDepth = 64
 )
 
@@ -84,23 +81,16 @@ type session struct {
 	maps       map[int][]mapping
 	events     map[eventKey]int
 	phase      string
-	applied    map[int]bool
-	runtimeSet map[int]bool
-	denied     map[string]bool
 	// runtimeProcs holds the processes that crossed the transition themselves
-	// (or descend from one). Only they get the runtime filter: a supervisor
+	// (or descend from one). Only they get the runtime layer: a supervisor
 	// such as nginx's master never accepts untrusted input and keeps the
 	// outer layer, so it can still respawn workers or reopen logs.
-	runtimeProcs      map[int]bool
-	allowFrom         map[string]map[int]bool // function -> syscall numbers it may use
-	allowedFrom       map[string]bool
-	landlocked        map[int]bool // threads confined by Landlock
-	landlockRules     []landlockRule
-	landlockHandled   uint64
-	ephemeral         [2]int       // the kernel's ephemeral port range
-	attackRequested   atomic.Bool  // SIGUSR2 under SANDSMITH_TEST_ATTACKS=1
-	shadowStackChecks int          // --allow-from decisions taken from the CET shadow stack
-	cwdRecorded       map[int]bool // serving processes whose working directory is filed
+	runtimeProcs map[int]bool
+	ephemeral    [2]int       // the kernel's ephemeral port range
+	cwdRecorded  map[int]bool // serving processes whose working directory is filed
+	// attackRequested is set by SIGUSR2 under SANDSMITH_TEST_ATTACKS=1: the bench
+	// runs static targets' unconfined baselines under record to inject attacks.
+	attackRequested atomic.Bool
 }
 
 func syscallArchitecture(name string) (*arch.Info, error) {
@@ -136,27 +126,6 @@ func validateOptions(options Options, info *arch.Info) (Transition, error) {
 	}
 	if len(transitions) > 1 {
 		return Transition{}, errors.New("select only one phase transition method")
-	}
-	for function, names := range options.AllowFrom {
-		if len(options.RuntimeSyscalls) == 0 {
-			return Transition{}, errors.New("allow-from requires a runtime profile")
-		}
-		if function == "" || len(names) == 0 {
-			return Transition{}, fmt.Errorf("allow-from %q needs a function and at least one syscall", function)
-		}
-		for _, name := range names {
-			if _, ok := info.SyscallNames[name]; !ok {
-				return Transition{}, fmt.Errorf("allow-from %s: unknown syscall %q", function, name)
-			}
-		}
-	}
-	if len(options.RuntimeSyscalls) > 0 {
-		if len(transitions) != 1 {
-			return Transition{}, errors.New("runtime enforcement requires one transition method")
-		}
-		if runtime.GOARCH != "amd64" {
-			return Transition{}, errors.New("runtime enforcement is implemented on amd64")
-		}
 	}
 	if len(transitions) == 1 {
 		return transitions[0], nil
@@ -273,36 +242,14 @@ func (s *session) syscallStop(pid int, t *task) error {
 		}
 		// A time-based transition has no per-process event, so it covers every process.
 		inRuntime := s.runtimeProcs[t.tgid] || (s.options.TransitionAfter > 0 && s.phase == "runtime")
-		if len(s.options.RuntimeSyscalls) > 0 && inRuntime && !s.applied[t.tgid] {
-			if err := installRuntime(pid, info, s.options.RuntimeSyscalls, s.options.SocketFamilies, len(s.allowFrom) > 0); err != nil {
-				return fmt.Errorf("install runtime filter in process %d: %w", t.tgid, err)
-			}
-			s.applied[t.tgid] = true
-			s.trace.RuntimeInstallations++
-			fmt.Fprintf(os.Stderr, "SANDSMITH_RUNTIME_APPLIED pid=%d\n", t.tgid)
-			// The pending entry was cancelled and will be observed again on
-			// replay, now under the runtime filter.
-			return nil
-		}
-		// Landlock binds one thread; each runtime thread gets it before its
-		// first syscall under the runtime layer, which allows path calls.
-		if s.landlockRules != nil && s.applied[t.tgid] && !s.landlocked[pid] {
-			if err := installLandlock(pid, info, s.landlockRules, s.landlockHandled); err != nil {
-				return fmt.Errorf("install Landlock in thread %d: %w", pid, err)
-			}
-			s.landlocked[pid] = true
-			return nil
-		}
 		if inRuntime && s.attackRequested.CompareAndSwap(true, false) {
 			lines, err := injectAttacks(pid, info)
-			s.trace.attackLines = append(s.trace.attackLines, lines...)
-			for _, line := range lines {
-				fmt.Fprintln(os.Stderr, line)
-			}
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "SANDSMITH_TEST_ATTACKS failed: %v\n", err)
+				lines = append(lines, fmt.Sprintf("SANDSMITH_TEST_ATTACKS failed: %v", err))
 			}
-			return nil
+			s.trace.attackLines = append(s.trace.attackLines, lines...)
+			printAttackLines(lines)
+			return nil // the pending entry was replayed and stops again
 		}
 		t.lastSyscall = name
 		phase := "init"
@@ -334,15 +281,6 @@ func (s *session) syscallStop(pid int, t *task) error {
 			}
 		}
 	} else if info.Operation == syscallExit {
-		if s.applied[t.tgid] && t.lastSyscall != "" && int64(info.Number) == -int64(unix.EPERM) {
-			number, known := s.arch.SyscallNames[t.lastSyscall]
-			if !known || !s.runtimeSet[number] {
-				if !s.denied[t.lastSyscall] {
-					s.denied[t.lastSyscall] = true
-					fmt.Fprintf(os.Stderr, "SANDSMITH_RUNTIME_DENIED syscall=%s errno=1\n", t.lastSyscall)
-				}
-			}
-		}
 		switch t.lastSyscall {
 		case "mmap", "mprotect", "munmap", "mremap":
 			delete(s.maps, t.tgid)
@@ -350,93 +288,6 @@ func (s *session) syscallStop(pid int, t *task) error {
 		t.lastSyscall = ""
 	}
 	return nil
-}
-
-// seccompStop judges a runtime call outside the allowlist (SECCOMP_RET_TRACE):
-// it proceeds only if a caller on the stack is an AllowFrom function whose
-// list holds this syscall. A forged frame therefore yields only that list.
-// shortcut: a stack is attacker-influenced memory, so ROP can fake a caller; this raises the bar, it is not a proof.
-func (s *session) seccompStop(pid int, t *task) error {
-	info, err := getSyscallInfo(pid)
-	if err != nil {
-		return err
-	}
-	if info.Operation != syscallSeccomp {
-		return fmt.Errorf("expected a seccomp stop, got operation %d", info.Operation)
-	}
-	name, ok := s.arch.SyscallNumbers[int(info.Number)]
-	if !ok {
-		name = fmt.Sprintf("syscall_%d", info.Number)
-	}
-	if function, ok := s.allowedCaller(pid, t, info, int(info.Number)); ok {
-		if key := name + " " + function; !s.allowedFrom[key] {
-			s.allowedFrom[key] = true
-			fmt.Fprintf(os.Stderr, "SANDSMITH_RUNTIME_ALLOWED syscall=%s from=%s\n", name, function)
-		}
-		return nil
-	}
-	return denySyscall(pid) // the exit stop then reports SANDSMITH_RUNTIME_DENIED
-}
-
-func (s *session) allowedCaller(pid int, t *task, info syscallInfo, number int) (string, bool) {
-	delete(s.maps, t.tgid) // forks and mappings change; judge against current maps
-	maps := s.readMaps(pid, t.tgid)
-	if !isSyscallInstruction(readBefore(pid, info.IP, syscallInstructionLength)) {
-		fmt.Fprintf(os.Stderr, "SANDSMITH_CALLCHAIN_REJECTED syscall=%d reason=no-syscall-instruction\n", number)
-		return "", false
-	}
-	// With a CET shadow stack the hardware keeps the return addresses, so a
-	// ROP chain cannot forge the caller: judge from it and skip unwinding.
-	if ssp, ok := shadowStackPointer(pid); ok {
-		// The function holding the syscall instruction is not on the shadow stack; its callers are.
-		if function, ok := s.allowedFunction(s.symbolizer.frame(maps, info.IP-1), number); ok {
-			s.trace.shadowStackChecks++
-			return function, true
-		}
-		for i := 0; i < allowFromDepth; i++ {
-			var entry [8]byte
-			if n, err := unix.PtracePeekData(pid, uintptr(ssp)+uintptr(8*i), entry[:]); err != nil || n != 8 {
-				break
-			}
-			ret := binary.LittleEndian.Uint64(entry[:])
-			if ret == 0 {
-				break
-			}
-			if function, ok := s.allowedFunction(s.symbolizer.frame(maps, ret-1), number); ok {
-				s.trace.shadowStackChecks++
-				return function, true
-			}
-		}
-		return "", false
-	}
-	seen := []string{}
-	for i, f := range s.symbolizer.unwind(pid, maps, info.IP, info.SP, allowFromDepth) {
-		seen = append(seen, f.Function+"@"+f.Source)
-		// Every caller frame must return just after a call instruction; ROP
-		// chains built from arbitrary gadgets usually fail this.
-		if address, err := strconv.ParseUint(strings.TrimPrefix(f.Address, "0x"), 16, 64); i > 0 && (err != nil || !callPrecedes(readBefore(pid, address+1, 7))) {
-			fmt.Fprintf(os.Stderr, "SANDSMITH_CALLCHAIN_REJECTED syscall=%d reason=frame-%d-not-after-call\n", number, i)
-			return "", false
-		}
-		if function, ok := s.allowedFunction(f, number); ok {
-			return function, true
-		}
-	}
-	fmt.Fprintf(os.Stderr, "SANDSMITH_CALLCHAIN_NO_MATCH syscall=%d frames=%s\n", number, strings.Join(seen, ","))
-	return "", false
-}
-
-// allowedFunction reports the function of frame f when --allow-from lets it make syscall number.
-func (s *session) allowedFunction(f Frame, number int) (string, bool) {
-	if f.Source != "elf" {
-		return "", false
-	}
-	pc, err := strconv.ParseUint(strings.TrimPrefix(f.Offset, "0x"), 16, 64)
-	if err != nil {
-		return "", false
-	}
-	function := s.symbolizer.module(f.Binary).resolve(pc).Function
-	return function, s.allowFrom[function][number]
 }
 
 func (s *session) stop(pid int, status unix.WaitStatus) error {
@@ -466,9 +317,6 @@ func (s *session) stop(pid int, status unix.WaitStatus) error {
 			return err
 		}
 		childTask := s.addTask(int(child), true, t.breakpoint)
-		if s.applied[t.tgid] {
-			s.applied[childTask.tgid] = true
-		}
 		if s.runtimeProcs[t.tgid] {
 			s.runtimeProcs[childTask.tgid] = true
 		}
@@ -479,11 +327,6 @@ func (s *session) stop(pid int, status unix.WaitStatus) error {
 			if err := unix.PtraceSyscall(int(child), 0); err != nil && !errors.Is(err, unix.ESRCH) {
 				return err
 			}
-		}
-		sig = 0
-	case status.TrapCause() == unix.PTRACE_EVENT_SECCOMP:
-		if err := s.seccompStop(pid, t); err != nil {
-			return err
 		}
 		sig = 0
 	case status.TrapCause() == unix.PTRACE_EVENT_EXEC:
@@ -594,20 +437,7 @@ func (s *session) run(ctx context.Context, signals <-chan os.Signal) error {
 					s.trace.ExitCode = 128 + int(status.Signal())
 				}
 			}
-			if task := s.tasks[pid]; task != nil {
-				group := task.tgid
-				delete(s.tasks, pid)
-				live := false
-				for _, remaining := range s.tasks {
-					if remaining.tgid == group {
-						live = true
-						break
-					}
-				}
-				if !live {
-					delete(s.applied, group)
-				}
-			}
+			delete(s.tasks, pid)
 			continue
 		}
 		if status.Stopped() {
@@ -619,6 +449,22 @@ func (s *session) run(ctx context.Context, signals <-chan os.Signal) error {
 	return nil
 }
 
+// resolveExecutable finds a command like the shell and resolves symlinks.
+func resolveExecutable(command string) (string, error) {
+	executable, err := exec.LookPath(command)
+	if err != nil {
+		return "", err
+	}
+	executable, err = filepath.Abs(executable)
+	if err != nil {
+		return "", err
+	}
+	if resolved, err := filepath.EvalSymlinks(executable); err == nil {
+		executable = resolved
+	}
+	return executable, nil
+}
+
 // Record traces a child command without requiring root. All ptrace and wait
 // operations occur on one OS thread, as required by Linux ptrace.
 func Record(ctx context.Context, options Options) (*Trace, error) {
@@ -627,16 +473,12 @@ func Record(ctx context.Context, options Options) (*Trace, error) {
 	if err != nil {
 		return nil, err
 	}
-	executable, err := exec.LookPath(options.Command[0])
+	if len(options.RuntimeSyscalls) > 0 || options.LandlockNet != nil || options.LandlockPaths != nil || len(options.AllowFrom) > 0 {
+		return nil, errors.New("Record only records; Enforce applies a runtime profile")
+	}
+	executable, err := resolveExecutable(options.Command[0])
 	if err != nil {
 		return nil, err
-	}
-	executable, err = filepath.Abs(executable)
-	if err != nil {
-		return nil, err
-	}
-	if resolved, err := filepath.EvalSymlinks(executable); err == nil {
-		executable = resolved
 	}
 	if options.Duration > 0 {
 		var cancel context.CancelFunc
@@ -658,22 +500,8 @@ func Record(ctx context.Context, options Options) (*Trace, error) {
 	if stdout == nil {
 		stdout = os.Stdout
 	}
-	env := os.Environ()
-	if len(options.RuntimeSyscalls) > 0 {
-		env = preloadUnwinder(env, unwinderPaths)
-	}
-	if options.LandlockNet != nil {
-		// Landlock is per thread and inherited by children: restricting this
-		// locked thread confines the tracee from exec on. The launcher itself
-		// never binds or connects.
-		runtime.LockOSThread() // never unlocked: the restricted thread must not serve other goroutines
-		if err := restrictNet(options.LandlockNet); err != nil {
-			return nil, fmt.Errorf("landlock: %w", err)
-		}
-		fmt.Fprintf(os.Stderr, "SANDSMITH_LANDLOCK_NET bind=%v (any=%t) connect=%v (any=%t)\n", options.LandlockNet.Bind, options.LandlockNet.BindAny, options.LandlockNet.Connect, options.LandlockNet.ConnectAny)
-	}
 	process, err := os.StartProcess(executable, options.Command, &os.ProcAttr{
-		Env: env, Files: []*os.File{os.Stdin, stdout, os.Stderr},
+		Env: os.Environ(), Files: []*os.File{os.Stdin, stdout, os.Stderr},
 		Sys: &syscall.SysProcAttr{Ptrace: true},
 	})
 	if err != nil {
@@ -690,31 +518,8 @@ func Record(ctx context.Context, options Options) (*Trace, error) {
 	s := &session{
 		options: options, arch: info, trace: trace, start: start, symbolizer: newSymbolizer(),
 		tasks: make(map[int]*task), seenTasks: make(map[int]bool), processes: make(map[int]bool),
-		maps: make(map[int][]mapping), events: make(map[eventKey]int), phase: "init", applied: make(map[int]bool), runtimeSet: make(map[int]bool), denied: make(map[string]bool),
-		runtimeProcs: make(map[int]bool), allowFrom: make(map[string]map[int]bool), allowedFrom: make(map[string]bool),
-		landlocked: make(map[int]bool), ephemeral: ephemeralPorts(), cwdRecorded: make(map[int]bool),
-	}
-	if options.LandlockPaths != nil && len(options.RuntimeSyscalls) > 0 {
-		if s.landlockHandled, err = landlockHandled(); err != nil {
-			return nil, err
-		}
-		s.landlockRules = landlockRules(options.LandlockPaths)
-		s.options.RuntimeSyscalls = slices.Clone(s.options.RuntimeSyscalls) // never grow the caller's slice
-		for _, name := range LandlockPathCalls {
-			if number, ok := info.SyscallNames[name]; ok && !slices.Contains(s.options.RuntimeSyscalls, number) {
-				s.options.RuntimeSyscalls = append(s.options.RuntimeSyscalls, number)
-			}
-		}
-		fmt.Fprintf(os.Stderr, "SANDSMITH_LANDLOCK_PATHS write=%v read=%v\n", options.LandlockPaths.Write, options.LandlockPaths.Read)
-	}
-	for function, names := range options.AllowFrom {
-		s.allowFrom[function] = make(map[int]bool)
-		for _, name := range names {
-			s.allowFrom[function][info.SyscallNames[name]] = true
-		}
-	}
-	for _, number := range s.options.RuntimeSyscalls {
-		s.runtimeSet[number] = true
+		maps: make(map[int][]mapping), events: make(map[eventKey]int), phase: "init",
+		runtimeProcs: make(map[int]bool), ephemeral: ephemeralPorts(), cwdRecorded: make(map[int]bool),
 	}
 	if os.Getenv("SANDSMITH_TEST_ATTACKS") == "1" { // test-only: bench in-process attacks for static binaries
 		requests := make(chan os.Signal, 1)
@@ -772,9 +577,6 @@ func Record(ctx context.Context, options Options) (*Trace, error) {
 		return nil, err
 	}
 	complete = true
-	if len(options.RuntimeSyscalls) > 0 && trace.RuntimeInstallations == 0 {
-		return nil, errors.New("target exited before runtime filter was installed")
-	}
 	trace.DurationSec = time.Since(start).Seconds()
 	trace.Processes, trace.Tasks = len(s.processes), len(s.seenTasks)
 	s.symbolizer.explain(trace.Events)
@@ -821,7 +623,7 @@ func readBefore(pid int, address uint64, n int) []byte {
 		return nil
 	}
 	buf := make([]byte, n)
-	if count, err := unix.PtracePeekData(pid, uintptr(address-uint64(n)), buf); err != nil || count != n {
+	if count, err := readMemory(pid, address-uint64(n), buf); err != nil || count != n {
 		return nil
 	}
 	return buf

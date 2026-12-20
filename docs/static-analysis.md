@@ -33,7 +33,7 @@ bench 已加入 redis BGSAVE 測試（`background_save`）。加入前 SandSmith
 處理方式，依優先順序：
 
 1. **依程序角色給規則（已實作）：** 只有自己跨過切換點的程序，以及它的子程序，才套 runtime 層。nginx master 不處理請求，維持在容器層。用時間切換（`--transition-after`）時沒有個別程序的事件，所以仍然套到全部程序。
-2. **依呼叫位置放行（已實作，`--allow-from FUNC=SYSCALL,...`）：** 清單外的 syscall 改回傳 `SECCOMP_RET_TRACE`，交給 launcher 判斷。call stack 上要有指定函式，而且這個 syscall 在該函式的清單裡，才放行；否則回 EPERM 並記錄。W^X 永遠不交給 launcher 判斷。
+2. **依呼叫位置放行（已實作，`--allow-from FUNC=SYSCALL,...`）：** 清單外的 syscall 由 launcher 收到 seccomp 通知後判斷。call stack 上要有指定函式，而且這個 syscall 在該函式的清單裡，才放行；否則回 EPERM 並記錄。要求可執行記憶體的呼叫永遠拒絕，不看呼叫者。
    - 每個函式只配自己的清單，所以就算攻擊者用 ROP 偽造出這個 frame，也只拿得到這份清單（redis 是 6 個，沒有 execve、socket）。
    - 清單不能直接用 SysPart 產生：SysPart 從 `rdbSaveBackground` 可達的 syscall 有 80 多個，包括 execve、socket、connect、bind（log 和 crash handler 是共用路徑）。做法是先讓功能跑一次，從 launcher 的 `SANDSMITH_RUNTIME_ALLOWED` log 取得清單，再確認清單是 SysPart 可達集合的子集。
 3. **用參數或 Landlock 縮小範圍（已實作）：** socket 只能開錄到的 address family，bind/connect 只能用錄到的 TCP port，路徑型 syscall 只能碰錄到的目錄。見 [go-recorder.md](go-recorder.md#runtime-層的進一步限制)。

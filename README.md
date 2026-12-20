@@ -4,14 +4,14 @@ SandSmith 是 Linux syscall 行為分析與 seccomp 加固工具，支援分階�
 
 ## Quick Start
 
-需要 Linux 5.3+、Go 1.23+ 及 GCC。一般使用者可直接錄製自己啟動的程式。
+需要 Linux 5.8+（`run` 的 Landlock 路徑規則需 5.13+、網路規則需 6.7+）、Go 1.23+ 及 GCC。一般使用者可直接錄製自己啟動的程式。
 
 ```bash
-CGO_ENABLED=0 go build -o output/sandsmith ./cmd/sandsmith
+CGO_ENABLED=0 go build -ldflags "-X main.version=v0.8.1" -o output/sandsmith ./cmd/sandsmith
 
 gcc -g -O0 -fno-omit-frame-pointer targets/watchdog/watchdog.c -o output/watchdog
 
-output/sandsmith record --transition-func enter_runtime_phase -- output/watchdog
+output/sandsmith record --transition-syscall clock_nanosleep -- output/watchdog
 output/sandsmith explain
 output/sandsmith export --runtime-output output/seccomp_runtime.json
 ```
@@ -20,8 +20,10 @@ output/sandsmith export --runtime-output output/seccomp_runtime.json
 
 ```bash
 output/sandsmith run --runtime-profile output/seccomp_runtime.json \
-  --transition-func enter_runtime_phase -- output/watchdog
+  --transition-syscall clock_nanosleep -- output/watchdog
 ```
+
+`run` 以 seccomp user notification 執行 runtime 層，只在程序開始服務時短暫用 ptrace 注入 Landlock，可直接當成 Kubernetes pod 的命令（容器需允許 ptrace，容器層已包含）；k9s demo 見 [demo/README.md](demo/README.md)。
 
 比較兩次錄製並輸出 PR Markdown：
 

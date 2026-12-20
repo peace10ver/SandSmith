@@ -149,11 +149,15 @@ func recordPath(paths *FilePaths, pid, tgid int, name string, args [6]uint64, ru
 	}
 }
 
+// readString reads a NUL-terminated string from tracee memory. Chunks stop at
+// page boundaries: argv strings end just below the top of the stack mapping.
 func readString(pid int, address uint64) string {
 	var out []byte
 	chunk := make([]byte, 256)
 	for len(out) < 4096 {
-		n, err := unix.PtracePeekData(pid, uintptr(address)+uintptr(len(out)), chunk)
+		at := address + uint64(len(out))
+		chunk = chunk[:min(256, 4096-at%4096)]
+		n, err := unix.PtracePeekData(pid, uintptr(at), chunk)
 		if err != nil || n == 0 {
 			return ""
 		}

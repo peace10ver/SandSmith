@@ -17,7 +17,7 @@ import (
 
 func run() error {
 	path := flag.String("runtime-profile", "", "exported runtime JSON")
-	traceRest := flag.Bool("trace-rest", false, "emit the allow-from tracing variant")
+	transition := flag.String("transition-syscall", "", "the run's transition syscall, which always notifies")
 	flag.Parse()
 	if *path == "" {
 		return fmt.Errorf("--runtime-profile is required")
@@ -46,13 +46,21 @@ func run() error {
 		}
 		slices.Sort(numbers)
 	}
+	notify := []int{info.SyscallNames["execve"], info.SyscallNames["execveat"]}
+	if *transition != "" {
+		number, ok := info.SyscallNames[*transition]
+		if !ok {
+			return fmt.Errorf("unknown transition syscall %q", *transition)
+		}
+		notify = append(notify, number)
+	}
 	return json.NewEncoder(os.Stdout).Encode(struct {
 		Program        []byte         `json:"program"`
 		Allowlist      []int          `json:"allowlist"`
 		SocketFamilies []int          `json:"socket_families"`
+		Notify         []int          `json:"notify"`
 		Syscalls       map[string]int `json:"syscalls"`
-		TraceRest      bool           `json:"trace_rest"`
-	}{recorder.RuntimeFilterBytes(numbers, families, *traceRest), numbers, families, info.SyscallNames, *traceRest})
+	}{recorder.RuntimeFilterBytes(numbers, families, notify), numbers, families, notify, info.SyscallNames})
 }
 
 func main() {
