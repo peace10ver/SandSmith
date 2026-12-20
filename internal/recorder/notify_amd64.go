@@ -109,6 +109,7 @@ const (
 type procPhase struct {
 	start   string // /proc/PID/stat start time, so a reused PID is not mistaken for its predecessor
 	runtime bool
+	jit     int8 // writable code mapped: 0 not yet checked, 1 yes, -1 no
 }
 
 type supervisor struct {
@@ -123,6 +124,7 @@ type supervisor struct {
 	launcher   int
 	root       int
 	rules      []landlockRule // nil: no Landlock path rules
+	execs      []string       // programs the exec lock lets initializing processes run
 	handled    uint64
 
 	mu            sync.Mutex
@@ -248,7 +250,6 @@ func (sv *supervisor) phase(tid, number int) (tgid int, serving, confine bool, e
 		sv.anyRuntime = true
 		sv.installations++
 		fmt.Fprintf(os.Stderr, "SANDSMITH_RUNTIME_APPLIED pid=%d\n", tgid)
-		go sv.warnWritableCode(tgid)
 	}
 	sv.procs[tgid] = current
 	return tgid, current.runtime, confine, nil
@@ -303,9 +304,13 @@ func (sv *supervisor) lockExec(serving int) error {
 	if err != nil {
 		return err
 	}
-	rules := []landlockRule{{exe, unix.LANDLOCK_ACCESS_FS_EXECUTE}}
-	if interpreter := elfInterpreter(exe); interpreter != "" {
-		rules = append(rules, landlockRule{interpreter, unix.LANDLOCK_ACCESS_FS_EXECUTE})
+	var rules []landlockRule
+	for _, program := range append([]string{exe}, sv.execs...) {
+		for _, path := range []string{program, elfInterpreter(program), scriptInterpreter(program)} {
+			if path != "" {
+				rules = append(rules, landlockRule{path, unix.LANDLOCK_ACCESS_FS_EXECUTE})
+			}
+		}
 	}
 	done := map[int]bool{serving: true}
 	for { // a process forked meanwhile by one not yet locked is found by the next scan
@@ -357,6 +362,23 @@ func treeOf(root int, parent map[int]int) []int {
 }
 
 // elfInterpreter returns a dynamic executable's PT_INTERP, which execve also opens for execution.
+// scriptInterpreter is the program a "#!" line names, which the kernel also
+// executes; "" for anything else.
+func scriptInterpreter(path string) string {
+	file, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	head := make([]byte, 256)
+	n, _ := file.Read(head)
+	line, _, _ := strings.Cut(string(head[:n]), "\n")
+	if fields := strings.Fields(strings.TrimPrefix(line, "#!")); strings.HasPrefix(line, "#!") && len(fields) > 0 {
+		return fields[0]
+	}
+	return ""
+}
+
 func elfInterpreter(path string) string {
 	file, err := elf.Open(path)
 	if err != nil {
@@ -374,21 +396,52 @@ func elfInterpreter(path string) string {
 	return ""
 }
 
-// warnWritableCode reports memory that is writable and executable at once
-// (a JIT code cache: the JVM, V8). Denying new executable memory does not
-// stop code written into such a region, so W^X protects nothing there.
-func (sv *supervisor) warnWritableCode(tgid int) {
-	maps, _ := os.ReadFile(fmt.Sprintf("/proc/%d/maps", tgid))
-	if n := writableCode(string(maps)); n > 0 {
-		sv.reportOnce(fmt.Sprintf("SANDSMITH_WX_INEFFECTIVE pid=%d rwx_mappings=%d", tgid, n))
+// jit reports whether a serving process already has writable code: memory
+// that is writable and executable at once (the JVM's code cache, V8) or one
+// file mapped both writable and executable (Erlang's JIT maps a memfd twice).
+// Injected code can be written there, so W^X protects nothing and would only
+// break the next compilation. A serving process cannot create such a mapping
+// (that needs executable memory, which W^X denies), so the answer is kept.
+func (sv *supervisor) jit(tgid int) bool {
+	sv.mu.Lock()
+	known := sv.procs[tgid].jit
+	sv.mu.Unlock()
+	if known != 0 {
+		return known > 0
 	}
+	maps, _ := os.ReadFile(fmt.Sprintf("/proc/%d/maps", tgid))
+	n := writableCode(string(maps))
+	sv.mu.Lock()
+	if current, ok := sv.procs[tgid]; ok {
+		current.jit = map[bool]int8{true: 1, false: -1}[n > 0]
+		sv.procs[tgid] = current
+	}
+	sv.mu.Unlock()
+	if n > 0 {
+		sv.reportOnce(fmt.Sprintf("SANDSMITH_WX_RELAXED pid=%d writable_code_mappings=%d", tgid, n))
+	}
+	return n > 0
 }
 
 func writableCode(maps string) int {
 	n := 0
+	shared := map[string]string{} // device:inode -> permissions seen
 	for _, line := range strings.Split(maps, "\n") {
-		if fields := strings.Fields(line); len(fields) > 1 && strings.HasPrefix(fields[1], "rwx") {
+		fields := strings.Fields(line)
+		if len(fields) < 5 {
+			continue
+		}
+		perms := fields[1]
+		if strings.HasPrefix(perms, "rwx") {
 			n++
+		} else if fields[4] != "0" && strings.HasSuffix(perms, "s") {
+			key := fields[3] + ":" + fields[4]
+			seen := shared[key] + perms
+			if strings.Contains(seen, "w") && strings.Contains(seen, "x") && !strings.Contains(shared[key], "done") {
+				n++
+				seen += "done"
+			}
+			shared[key] = seen
 		}
 	}
 	return n
@@ -488,6 +541,9 @@ func (sv *supervisor) handle(n seccompNotif) {
 			sv.reportOnce(fmt.Sprintf("SANDSMITH_RUNTIME_ALLOWED syscall=%s from=%s", sv.name(number), function))
 			v = allowCall
 		}
+	}
+	if v == denyExecutableMemory && sv.jit(tgid) {
+		v = allowCall
 	}
 	switch v {
 	case allowCall:
@@ -712,7 +768,9 @@ func Enforce(ctx context.Context, options Options) (*Trace, error) {
 	cfg := stage2Config{Executable: executable, Argv: options.Command, Env: env}
 	var rules []landlockRule
 	var handled uint64
+	var execs []string
 	if options.LandlockPaths != nil {
+		execs = options.LandlockPaths.Exec
 		if handled, err = landlockHandled(); err != nil {
 			return nil, fmt.Errorf("landlock: %w", err)
 		}
@@ -727,7 +785,7 @@ func Enforce(ctx context.Context, options Options) (*Trace, error) {
 	sv := &supervisor{
 		allowed: map[int]bool{}, transition: -1, after: options.TransitionAfter, start: start,
 		allowFrom: map[string]map[int]bool{}, names: info.SyscallNumbers, launcher: os.Getpid(),
-		rules: rules, handled: handled,
+		rules: rules, handled: handled, execs: execs,
 		procs: map[int]procPhase{}, held: map[int][]seccompNotif{}, reported: map[string]bool{}, symbolizer: newSymbolizer(),
 	}
 	defer sv.symbolizer.close()

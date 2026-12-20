@@ -253,11 +253,12 @@ func (s *session) syscallStop(pid int, t *task) error {
 		}
 		t.lastSyscall = name
 		phase := "init"
-		// An exec by any process once serving has begun goes into the runtime
-		// allowlist, which the launcher also applies to such execs by processes
-		// still initializing (their parent, a logger restart).
-		if inRuntime || (s.phase == "runtime" && (name == "execve" || name == "execveat")) {
+		if inRuntime {
 			phase = "runtime"
+		} else if s.phase == "runtime" && (name == "execve" || name == "execveat") {
+			// a process still initializing (a helper, a logger restart) runs it
+			// under the exec lock, not under the runtime allowlist
+			recordExec(s.trace.Paths, pid, name, info.Arguments)
 		}
 		s.addEvent(phase, number, name, s.frames(pid, t, info))
 		recordPath(s.trace.Paths, pid, t.tgid, name, info.Arguments, inRuntime)

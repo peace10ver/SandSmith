@@ -42,6 +42,8 @@ python3 bench/cve.py --target apache-cve --target redis-cve --target postgres \
 | 4 | 注入 Landlock 時卡在 io_uring 的 kernel worker 執行緒（它不會到 syscall 入口），MariaDB 停止回應 | 修 #2 之後的全套驗證，MariaDB 誤擋 100% | 服務卡死 | 略過 `PF_IO_WORKER` 執行緒（`TestIOWorkerStat`） |
 | 5 | 不服務的程序（master、PostgreSQL 的 6 個背景程序）一直停在初始化，只受容器層限制，可以 `execve`；worker 竄改共用記憶體劫持 parent（CVE-2019-0211）後就能執行 shell | 數各 target 停在初始化的程序；模擬被劫持的 parent | parent 執行 shell 成功 | 第一個程序開始服務時，其他初始化中的程序注入只管執行的 Landlock，只能執行目標本身和 ELF interpreter（`TestExecLockTree`） |
 
+v0.8.4 修了 #5 的一個退步：v0.8.3 的錄製器把服務開始後**任何**程序的 exec 都算進 runtime 白名單。RabbitMQ 的 erl_child_setup（不服務）定期經 `dash` 執行 `df`，於是 execve 進了 RabbitMQ 的白名單：服務中的 beam 也能 execve，exec lock 也被跳過。現在只有服務中的程序自己 exec 才算 runtime；其他程序 exec 的程式另外記錄，exec lock 只多允許這些程式。`bench/bypass/` 加了兩項：初始化中的輔助程序能執行訓練時看過的程式、服務中的 worker 不能執行同一個程式，v0.8.3 在「parent 執行 shell」這項失敗。
+
 #5 的第一版直接在 seccomp 拒絕初始化程序的 `execve`，結果 HAProxy 的 graceful reload（master 重新執行自己）誤擋 33%；改成 Landlock 的版本 HAProxy 回到 0%，parent 執行 `/bin/sh` 得到 EACCES，重新執行自己仍可以。用 seccomp 判斷 execve 的路徑參數會有 TOCTOU（路徑在呼叫者記憶體裡，檢查後可以換掉），Landlock 由 kernel 判斷沒有這個問題。
 
 回歸測試：`bench/bypass/run.sh [sandsmith binary]` 編譯三個攻擊程式（io_uring、parent exec、`/proc/self/mem`），用 SandSmith 錄製、匯出後在 `sandsmith run` 下攻擊自己，CI 的 `bypass` job 每次 push 都會跑。v0.8.3 四項全過；v0.8.1 在 io_uring 和 parent exec 兩項失敗。
@@ -60,7 +62,7 @@ python3 bench/cve.py --target apache-cve --target redis-cve --target postgres \
 - **正常會執行程式的服務**：見上面 RCE 的說明。Landlock 的執行權限可以做成路徑白名單（只准 `/usr/bin/convert`），v0.8.0 試過在 exec 前套用 Landlock 但破壞了啟動流程，還沒做。
 - **io_uring 開檔不會被錄到**：ring 上的操作不經過 ptrace，用 `--allow-io-uring` 的程式若在服務時經 ring 開新檔案，路徑不在 Landlock 規則裡，會被誤擋。MariaDB 只用 ring 讀寫已開的 fd，不受影響（而且預設已不用 io_uring）。
 - **stripped binary 不能用 `--allow-from`**：Ubuntu 套件的 redis-server 沒有符號，`rdbSaveBackground` 的呼叫鏈例外無法比對，BGSAVE 誤擋（redis-cve 的 14.29%）。
-- **JIT：W^X 既會誤擋也防不了。** fastify（V8）和 jetty（JVM code cache）服務時有同時可寫又可執行的記憶體（18 支程式中只有這兩支），攻擊者把程式碼寫進去就能執行，不需要新的可執行記憶體；同時它們要建立新的 JIT 程式碼時又被 W^X 擋下（見 [testing.md](testing.md)，rabbitmq 則是延遲載入原生程式庫）。v0.8.4 起 launcher 在切換時發現這種 mapping 會印 `SANDSMITH_WX_INEFFECTIVE`，提醒 W^X 對這個程序沒有保護效果。
+- **JIT：W^X 對 JIT runtime 沒有保護效果，v0.8.4 起對它們放寬。** fastify（V8）、jetty（JVM code cache）服務時有同時可寫又可執行的記憶體，rabbitmq（Erlang JIT）把同一個 memfd 同時映射成可寫和可執行（18 支程式中只有這三支）。攻擊者把程式碼寫進這些區域就能執行，不需要新的可執行記憶體，W^X 只會擋到它們下一次編譯（jetty、rabbitmq 因此起不來）。launcher 第一次要拒絕某程序的可執行記憶體時先看 `/proc/PID/maps`：已有可寫的程式碼就放行並印 `SANDSMITH_WX_RELAXED`。沒有這種 mapping 的程序無法自己造一個（造需要可執行記憶體，會被拒絕），所以一般服務的 W^X 不變。
 
 ## v0.8.3 的回歸驗證
 

@@ -2,6 +2,20 @@
 
 2026-12-20，在 Linux 7.0 x86-64 上以 Docker 執行。最新的完整結果是下面的「v0.8.1：18 支程式三輪」；之後各節是更早版本的紀錄（基準 `output/bench-v3/`、SandSmith `output/bench-v4/`、SPO `output/bench-spoc-v4/`），這些原始輸出已從本機清掉，數字保留作為歷史紀錄。指標的詳細定義見 [`bench/README.md`](../bench/README.md)。
 
+## v0.8.4-dev：JIT runtime 與輔助程序的 exec（局部驗證）
+
+2026-12-21。修兩件事（見 [security-tests.md](security-tests.md)）：已有可寫程式碼的程序（JIT）不再套 W^X；服務開始後初始化中程序的 exec 不再進 runtime 白名單，改由 exec lock 允許錄到的程式。7 支程式重新錄製、跑標準 suite 與程序內攻擊（`output/repeat-v84dev/`、`output/holdout-v84dev/`、RabbitMQ 在 `output/holdout-v84b/`）：
+
+| | v0.8.3 誤擋 | v0.8.4-dev 誤擋 | v0.8.4-dev 程序內攻擊擋下 |
+|---|---:|---:|---:|
+| rabbitmq | 100%（起不來） | 0% | 88.24%（放行 mprotect_rwx、socket_inet） |
+| jetty | 100%（起不來） | 33.33%（upload 的 utimensat 錄製沒跑到） | 94.12%（放行 mprotect_rwx） |
+| fastify | 33.33% | 33.33%（`/file` 的 ioctl） | 94.12%（放行 mprotect_rwx） |
+| nginx、apache、haproxy | 0% | 0% | 不變 |
+| postgres | 33.33% | 33.33% | — |
+
+`mprotect_rwx` 在三支 JIT runtime 上放行是刻意的：它們本來就有可寫的程式碼，擋了也沒有保護效果。v0.8.3 的 RabbitMQ 規則因為 execve 進了白名單，程序內的 execve 攻擊會成功；v0.8.4-dev 擋下。
+
 ## v0.8.3：18 支程式五方法同場比較
 
 2026-12-21。v0.8.3（見 [security-tests.md](security-tests.md) 修掉的漏洞）在 `output/repeat-v83/`、`output/holdout-v83/` 錄的兩層規則，和 Docker RuntimeDefault、SPO（spoc v1.1.3 官方預設）、Kubescape（node-agent 學到的 syscall，raw 與加上 OCI base）在同一場跑標準 suite 與程序內攻擊，每個方法一輪。結果在 `output/compare18/`，腳本 `output/rerun-scripts/compare18-v83.sh`。程序內攻擊只算五個方法都有結果的 15 個版本（Caddy、etcd 等靜態 Go 程式在 SPO、Kubescape 下的 ptrace 注入沒有結果，不算攔截）。

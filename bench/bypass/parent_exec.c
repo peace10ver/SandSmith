@@ -1,5 +1,6 @@
 // A parent that never serves; its worker crosses the transition. After that the
 // parent (as if hijacked through shared memory, CVE-2019-0211) runs a program.
+// Training also sees the parent's helper run id while serving (as RabbitMQ runs df).
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -7,8 +8,21 @@
 #include <unistd.h>
 int main(void) {
     pid_t worker = fork();
-    if (worker == 0) { getpgrp(); sleep(3); _exit(0); }   // the serving worker
+    if (worker == 0) {                                    // the serving worker
+        getpgrp();
+        if (getenv("WORKER")) {
+            execl("/usr/bin/id", "id", (char *)NULL);
+            perror("WORKER_EXEC_DENIED execl");
+        }
+        sleep(3); _exit(0);
+    }
     sleep(1);                                            // the worker is serving now
+    if (fork() == 0) {                                   // a helper of the initializing parent
+        fputs("HELPER ", stdout); fflush(stdout);
+        execl("/usr/bin/id", "id", (char *)NULL);
+        perror("HELPER_DENIED execl"); _exit(1);
+    }
+    wait(NULL);
     if (getenv("SELF") && !getenv("REEXECED")) {
         setenv("REEXECED", "1", 1);
         char *self[] = {"/w/parent_exec", NULL};

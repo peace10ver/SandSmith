@@ -5,6 +5,7 @@ package recorder
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -116,6 +117,13 @@ func TestExecLockTree(t *testing.T) {
 	if got := elfInterpreter("/bin/sh"); !strings.Contains(got, "ld-linux") {
 		t.Fatalf("interpreter of /bin/sh = %q", got)
 	}
+	script := filepath.Join(t.TempDir(), "s")
+	if err := os.WriteFile(script, []byte("#!/bin/sh -e\necho\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if scriptInterpreter(script) != "/bin/sh" || scriptInterpreter("/bin/sh") != "" {
+		t.Fatalf("scriptInterpreter = %q %q", scriptInterpreter(script), scriptInterpreter("/bin/sh"))
+	}
 	sv := &supervisor{allowed: map[int]bool{}}
 	if !sv.needsExecLock() {
 		t.Fatal("no exec lock without a recorded exec")
@@ -127,10 +135,14 @@ func TestExecLockTree(t *testing.T) {
 }
 
 func TestWritableCode(t *testing.T) {
-	maps := "7a600d400000-7a600da60000 rwxp 00000000 00:00 0 \n" +
+	jvm := "7a600d400000-7a600da60000 rwxp 00000000 00:00 0 \n" +
 		"55d1c0000000-55d1c0021000 r-xp 00000000 08:01 12 /usr/bin/node\n" +
 		"7a6014000000-7a6014021000 rw-p 00000000 00:00 0\n"
-	if got := writableCode(maps); got != 1 {
-		t.Fatalf("writableCode = %d", got)
+	beam := "7530395ff000-75303b5ff000 rw-s 00000000 00:01 149459 /memfd:vmem (deleted)\n" +
+		"75303b5ff000-75303d5ff000 r-xs 00000000 00:01 149459 /memfd:vmem (deleted)\n"
+	plain := "55d1c0000000-55d1c0021000 r-xp 00000000 08:01 12 /usr/sbin/nginx\n" +
+		"7f0000000000-7f0000001000 rw-s 00000000 00:05 77 /dev/zero (deleted)\n"
+	if writableCode(jvm) != 1 || writableCode(beam) != 1 || writableCode(plain) != 0 {
+		t.Fatalf("writableCode = %d %d %d", writableCode(jvm), writableCode(beam), writableCode(plain))
 	}
 }

@@ -34,7 +34,7 @@
 | 排除 JIT runtime：**SandSmith** | **2/108（1.85%）** | **97.33%** | **93.12%** |
 
 - **攔截率三倍左右，而且不分程式。** SPO、Kubescape 只有一層：為了讓容器起得來，啟動要的 syscall 在服務期間也一直開著。SandSmith 的 runtime 層只留服務需要的。
-- **誤擋：一般服務遠低於競品，JIT runtime 反過來。** 排除 3 支 JIT runtime 後 SandSmith 只有 2 項誤擋（postgres 的 vacuum_checkpoint），SPO 13 項、Kubescape 18 項。但 fastify、jetty、rabbitmq 和 W^X 衝突（jetty、rabbitmq 起不來），把 SandSmith 的總誤擋拉到 12.70%，和 SPO 差不多。這是目前最大的弱點。
+- **誤擋：一般服務遠低於競品，JIT runtime 反過來。** 排除 3 支 JIT runtime 後 SandSmith 只有 2 項誤擋（postgres 的 vacuum_checkpoint），SPO 13 項、Kubescape 18 項。但 fastify、jetty、rabbitmq 和 W^X 衝突（jetty、rabbitmq 起不來），把 SandSmith 的總誤擋拉到 12.70%，和 SPO 差不多。這是 v0.8.3 最大的弱點；v0.8.4-dev 對已有可寫程式碼的 JIT 程序不套 W^X 之後，jetty、rabbitmq 都起得來（rabbitmq 0%、jetty 33.33%，見 [testing.md](testing.md)），18 支同場比較還沒重跑。
 - **真實漏洞**：Apache 路徑穿越讀 `/etc/passwd` 只有 SandSmith 擋下，見下方。
 - Kubescape 的學習請求數（約 19,000）遠多於 SPO 和 SandSmith 的 50 次訓練，這個條件對 Kubescape 有利。ARMO 商用 seccomp 產生功能 [8] 尚無測試管道。
 - **Inspektor Gadget、KubeArmor：沒測過。** Inspektor Gadget 的 `advise seccomp-profile` 和 SPO 一樣是錄製產生單層 profile [9]，推論結果會接近 SPO。

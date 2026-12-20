@@ -26,6 +26,9 @@ out=$(run parent_exec ATTACK=1)
 check "initializing parent cannot exec a shell once serving" "$out" "PARENT_EXEC_SUCCEEDED" "PARENT_EXEC_DENIED"
 out=$(run parent_exec SELF=1)
 check "initializing parent can re-execute itself (reload)" "$out" "SELF_EXEC_DENIED" "SELF_EXEC_SUCCEEDED"
+check "initializing helper can run the program training saw" "$out" "HELPER_DENIED" "HELPER uid="
+out=$(run parent_exec WORKER=1)
+check "serving worker cannot exec the helper's program" "$out" "^uid=" "WORKER_EXEC_DENIED"
 out=$(run proc_self_mem ATTACK=1)
 check "no code patching through /proc/self/mem" "$out" "CODE_PATCHED" "ATTACK open"
 exit $failed
