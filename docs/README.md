@@ -7,6 +7,7 @@
 | [static-analysis.md](static-analysis.md) | SysPart 實測、少見但必要的 syscall、`--allow-from` |
 | [go-recorder.md](go-recorder.md) | Go recorder / explainer / exporter 的用法與兩層 seccomp 的運作方式 |
 | [spoc-benchmark.md](spoc-benchmark.md) | 競品 spoc 的錄製（需要 sudo）與評測 |
+| [kubescape-benchmark.md](kubescape-benchmark.md) | Kubescape 錄製、LIST／GET 踩坑紀錄與評測 |
 | [seccomp-upgrade-issues.md](seccomp-upgrade-issues.md) | 公開 seccomp 升級回歸 issue 統計 |
 | [github-action.md](github-action.md) | PR syscall 回歸檢查的使用方式 |
 | [filter-verification.md](filter-verification.md) | 使用 Z3 驗證 launcher 實際 BPF 指令 |

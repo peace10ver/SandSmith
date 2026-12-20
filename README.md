@@ -43,6 +43,8 @@ output/sandsmith diff --base baseline.json --head updated.json
 
 ## Documentation
 
+- [定位、優勢與競品比較](docs/positioning.md)
+- [測試結果（最新：v0.8.1 18 支程式三輪）](docs/testing.md)
 - [Go CLI、Docker 兩層規則與 trace 格式](docs/go-recorder.md)
 - [Dataset、評測方法與重現指令](bench/README.md)
 

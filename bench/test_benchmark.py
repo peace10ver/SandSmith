@@ -15,9 +15,26 @@ from benchmark import attack_outcome, inprocess_outcomes, inprocess_summary, par
 from benchmark import degradation, warning_lines
 import errno
 from spoc_record import container_command
+from kubescape_record import container_profile
 
 
 class BenchmarkTests(unittest.TestCase):
+    def test_kubescape_fetches_full_profile_after_compact_list(self):
+        def profile(name, timestamp, syscalls):
+            return {"metadata": {"name": name, "creationTimestamp": timestamp,
+                                 "labels": {"kubescape.io/workload-name": "test-pod"}},
+                    "spec": {"syscalls": syscalls}}
+
+        previous = profile("old", "2026-12-20T00:00:00Z", None)
+        compact = profile("new", "2026-12-20T00:10:00Z", None)
+        full = profile("new", "2026-12-20T00:10:00Z", ["read", "write"])
+        with patch("kubescape_record.kubectl", side_effect=[
+            json.dumps({"items": [previous, compact]}), json.dumps(full)
+        ]) as kubectl:
+            self.assertEqual(container_profile("test-pod", "2026-12-20T00:05:00Z"), full)
+            kubectl.assert_called_with("get", "containerprofile", "new", "-n", "default",
+                                       "-o", "json", "--ignore-not-found")
+
     def test_degradation_reports_denials_and_only_new_warnings(self):
         baseline_log = "2026-12-20 10:00:01 [1] WARNING: disk is slow\nready\n"
         confined_log = ("SANDSMITH_RUNTIME_DENIED syscall=truncate errno=1\n"

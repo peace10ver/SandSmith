@@ -30,6 +30,8 @@ helm upgrade --install kubescape kubescape/kubescape-operator --version 1.43.0 \
   -n kubescape --create-namespace -f bench/kubescape-values.yaml --wait --timeout 10m
 python3 bench/kubescape_record.py        # 10 個版本同時學習，約 10 分鐘
 ```
+
+Kubescape Storage 回傳精簡 LIST 結果的診斷及完整 profile 的取得方式，見 [Kubescape benchmark](kubescape-benchmark.md)。
 ## 刪除
 
 ```bash

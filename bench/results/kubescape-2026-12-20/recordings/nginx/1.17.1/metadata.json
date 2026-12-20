@@ -1,0 +1,10 @@
+{
+  "image": "sandsmith-bench-nginx:1.17.1",
+  "learned_syscalls": 84,
+  "train_requests": 19300,
+  "learning_seconds": 452,
+  "status": "completed",
+  "completion": "complete",
+  "learning_period": "6m",
+  "sync_checksum": "d2ed252f5e06b512b2e0b7286d8055ae630c0d55db5b8263db658683e5b47c78"
+}

@@ -1,6 +1,48 @@
 # SandSmith 測試說明
 
-2026-12-20。基準結果來自 `output/bench-v3/`，SandSmith 最新結果來自 `output/bench-v4/`，SPO 來自 `output/bench-spoc-v4/`，在 Linux 7.0 x86-64 上以 Docker 執行。指標的詳細定義見 [`bench/README.md`](../bench/README.md)。
+2026-12-20，在 Linux 7.0 x86-64 上以 Docker 執行。最新的完整結果是下面的「v0.8.1：18 支程式三輪」；之後各節是更早版本的紀錄（基準 `output/bench-v3/`、SandSmith `output/bench-v4/`、SPO `output/bench-spoc-v4/`），這些原始輸出已從本機清掉，數字保留作為歷史紀錄。指標的詳細定義見 [`bench/README.md`](../bench/README.md)。
+
+## v0.8.1：18 支程式三輪
+
+凍結的 v0.8.1（`sandsmith version`；runtime 層用 seccomp user notification，Landlock 路徑在切換時注入；sha256 `768d762c…dcd`）。每輪重新錄製、匯出兩層、跑標準 suite（含程序內攻擊）；開發用的 5 支另外跑 extended suite。12 支重複試驗程式加 6 支 holdout（規則凍結後才第一次跑，沒有為它們調整）。正確性 4 個 job 平行跑，時間另外序列量（`bench/time_overhead.py`）。結果在 `output/repeat-v81/`、`output/holdout-v81/`，腳本 `output/rerun-scripts/experiments-v81.sh`。
+
+Docker RuntimeDefault 在同一批程式上：誤擋 0%、外部探針 20%、程序內攻擊 35.29%。
+
+| 程式 | 組 | 誤擋（標準） | 誤擋（extended） | 外部探針 | 程序內攻擊 | runtime 開銷（單次） |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| nginx | 開發 | 0% | 16.67% | 100% | 100% | 165%/83% |
+| redis | 開發 | 0% | 16.67% | 100% | 100% | 81%/111% |
+| memcached | 開發 | 0% | 0% | 100% | 100% | 127%/18% |
+| lighttpd | 開發 | 0% | 0% | 100% | 100% | 56%/26% |
+| caddy | 開發 | 0% | 0% | 100% | 100% | 24%/36% |
+| gunicorn | 驗證 | 0% | — | 100% | 100% | -2%/-10% |
+| haproxy | 驗證 | 0% | — | 80% | 88.24% | -44%/109% |
+| etcd | 驗證 | 0% | — | 100% | 94.12% | 7%/3% |
+| nats | 驗證 | 0% | — | 100% | 100% | 4%/3% |
+| postgres | 驗證 | 33.33% | — | 100% | N/A | 34%/41% |
+| mosquitto | 驗證 | 0% | — | 100% | N/A | 7%/-3% |
+| apache | 驗證 | 0–33.33% | — | 100% | 100% | 16%/21% |
+| prometheus | holdout | 0% | — | 100% | 100% | 80%/9% |
+| fastify | holdout | 33.33% | — | 100% | 100% | 失敗 |
+| envoy | holdout | 0% | — | 80% | N/A | -1%/1% |
+| mariadb | holdout | 0% | — | 100% | N/A | 1%/0% |
+| jetty | holdout | 100% | — | 100% | N/A | 失敗 |
+| rabbitmq | holdout | 100% | — | 100% | N/A | 失敗 |
+
+範圍是三輪的最小到最大值；只有一個數字代表三輪相同。
+
+- **14 / 18 支三輪都是 0% 誤擋**（apache 2.4.62 有一輪 33%，是以前就記錄過的 graceful reload 偶發問題，見「誤擋的修正」）。
+- **外部探針**：16 支 100%；haproxy、envoy 80%，因為服務本身就會開 socket，network 探針分不出來。
+- **程序內攻擊**：能跑的 10 支裡 8 支 100%；etcd 漏 `socket_inet`，haproxy 漏 `socket_inet`、`connect`，同樣是服務本身會用的 syscall。
+- 和 v7（ptrace launcher）比對：postgres、etcd、haproxy、nginx extended、redis extended 的數字完全相同。fastify 用 v7 launcher 和同一份規則重跑，失敗的案例一樣。
+- **新發現的失敗（holdout）**：
+  - fastify 33%：`/file` 這條路由錄製時沒跑到，讀 `/bench/www` 和 Node 的一個 `ioctl` 都沒被記下。覆蓋率問題。**更嚴重的是持續負載**：時間量測用的訓練負載（50 次）讓 V8 對熱路徑做 JIT，`mprotect` 帶 `PROT_EXEC` 被 W^X 擋下（`SANDSMITH_WX_DENIED syscall=mprotect`），V8 fatal error 結束（exit 133）。標準 suite 請求較少，還沒觸發 JIT，所以 33% 低估了問題。
+  - jetty、rabbitmq 100%：JVM 和 Erlang 在服務期間才載入原生函式庫（`libmanagement.so`、`asn1rt_nif.so`），被 W^X 擋下（`SANDSMITH_WX_DENIED syscall=mmap`）後啟動失敗。用 JIT 或延遲載入 NIF 的 runtime 和「服務期間不能建立可執行記憶體」直接衝突，要另外設計（例如切換前預先載入，像 `libgcc_s` 那樣）。
+  - rabbitmq 第一輪另有一次 `SANDSMITH_LANDLOCK_FAILED ... seize: operation not permitted`：kernel 對正在結束的程序做 `PTRACE_SEIZE` 回 EPERM，launcher 誤判成失敗而砍掉目標。之後已修正（結束中的程序直接略過，`TestExitingThread`），不影響上面的結論，因為 rabbitmq 本來就因 W^X 起不來。用修正後的 v0.8.2 重跑 rabbitmq 三輪（`output/holdout-v82/`）：沒有再出現 seize 失敗，結果相同；其中一次是等待就緒逾時（當時 4 個大型服務同時跑），單獨重跑兩次四份都是 W^X 崩潰，沒有卡住。
+  - jetty 12.0.11 第三輪第一次錄製時沒觀察到切換點、沒產生規則；重跑該輪後有規則，結果與前兩輪相同（100%）。
+  - 小結：**JIT 或延遲載入原生程式碼的 runtime（V8、JVM、Erlang NIF）和服務期間的 W^X 直接衝突**，是目前最大的限制。可能的處理：切換前預先載入（像 `libgcc_s`）、只允許映射已記錄的函式庫檔案為可執行、或對這類 runtime 關掉 W^X 改靠其他規則。
+- **Z3**：第一輪 36 個 runtime profile 全部 VERIFIED（`--transition-syscall` 用各程式的切換 syscall）。
+- **時間**：runtime 開銷的中位數 17%，但每個版本只量一組，雜訊很大（同一程式兩版可差數倍，也有負值），只能當量級參考。fastify、jetty、rabbitmq 在 SandSmith 下因 W^X 崩潰，量不到（重跑 fastify 確認是 V8 JIT 被擋，不是量測流程的問題）。
 
 ## 測試總覽
 
@@ -249,9 +291,13 @@ python3 bench/benchmark.py --skip-build --methods default strace --with-spo-base
 
 SandSmith 的 profile 由 Go recorder 的 raw trace（`output/bench-raw-go/`）以 `sandsmith export --base-syscalls output/bench-syspart-lists/{target}/{version}/syspart.json` 匯出到 `output/bench-layers-v3/`（SysPart 清單只併進容器層，caddy 沒有）；改了 `RuntimeBase` 或 launcher 之後，要重新編譯 `output/sandsmith` 並重新匯出。產生方式見 [`bench/README.md`](../bench/README.md) 的「兩層 profile 評測」一節。
 
+## Kubescape 同場對照
+
+修正 Storage LIST／GET 讀取問題後，成功取得五支程式各兩版的十份完整 profile。在同場標準功能（48 項）、extended 功能（46 項）、外部探針（50 項）及共同可測程序內攻擊（119 項）中，Kubescape-raw 分別誤擋 6/48、16/46，攔截 20/50、70/119；加入 OCI base syscalls 後誤擋相同，攔截降為 10/50、42/119。SandSmith v0.8.1 同場為 0/48、4/46 功能誤擋，50/50、119/119 攻擊攔截。完整 Docker／SPO 對照、分母差異、學習條件及原始資料見 [Kubescape benchmark](kubescape-benchmark.md)。
+
 ## 還沒涵蓋的部分
 
-- **Kubescape 的結果**：本機 node-agent 收不到事件，profile 全空，尚未取得結果。spoc 的列來自 `output/bench-spoc-v4/`。
+- **其他 Kubescape／ARMO 功能**：本次只測開源 node-agent 學到的 syscall 轉換成兩種 seccomp 白名單的效果，尚未測其他功能、商用 ARMO 的自動產生策略及更多服務。
 - **真實 CVE 的利用情境**：目前模擬的是「攻擊者已經拿到執行能力之後」的行為，不包含利用漏洞本身。
 - **重複試驗**：SandSmith 那一列跑了三輪；其他列和錄製損耗只跑一次。
 - **runtime.json 單獨使用時**：直接使用會失去 launcher 的階段、程序角色、W^X、執行緒及呼叫來源檢查，並可能阻礙容器初始化。完整行為差異及部署方式見 [runtime.json 單獨使用的限制](go-recorder.md#runtimejson-單獨使用的限制)。

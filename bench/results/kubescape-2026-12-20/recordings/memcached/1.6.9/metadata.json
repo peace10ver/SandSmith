@@ -1,0 +1,10 @@
+{
+  "image": "sandsmith-bench-memcached:1.6.9",
+  "learned_syscalls": 86,
+  "train_requests": 19200,
+  "learning_seconds": 452,
+  "status": "completed",
+  "completion": "complete",
+  "learning_period": "6m",
+  "sync_checksum": "4e9132a3c1e76fc3b0daad383302cf1c06229416cf1926cc13fe6ea589ad6906"
+}

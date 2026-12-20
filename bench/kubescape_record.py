@@ -58,11 +58,18 @@ def container_profile(pod, since):
     items = [item for item in data["items"]
              if item["metadata"].get("labels", {}).get("kubescape.io/workload-name") == pod
              and item["metadata"]["creationTimestamp"] >= since]
-    return max(items, key=lambda item: item["metadata"]["creationTimestamp"], default=None)
+    latest = max(items, key=lambda item: item["metadata"]["creationTimestamp"], default=None)
+    if latest is None:
+        return None
+    # Kubescape Storage lists compact objects without the learned syscall data.
+    # Fetch the selected object by name to retrieve its full spec.
+    body = kubectl("get", "containerprofile", latest["metadata"]["name"],
+                   "-n", "default", "-o", "json", "--ignore-not-found")
+    return json.loads(body) if body.strip() else None
 
 
 def finished(profile):
-    annotations = profile["metadata"]["annotations"] if profile else {}
+    annotations = profile["metadata"].get("annotations", {}) if profile else {}
     if annotations.get("kubescape.io/status") == "failed":
         raise RuntimeError(f"node-agent marked the profile failed: {annotations}")
     return (annotations.get("kubescape.io/completion") == "complete"
@@ -89,18 +96,31 @@ def record(target, version, output, deadline_minutes, host_port):
             if time.monotonic() - started > 30:
                 raise
             time.sleep(0.5)
-    # node-agent marks the profile complete at the end of learningPeriod while its
-    # syscall list is still empty (see kubescape/node-agent#912); keep the pod
-    # running past maxLearningPeriod plus one updatePeriod before trusting it.
+    # The learning status can become complete before the maximum learning window
+    # has elapsed. Let all scheduled profile updates finish before exporting.
     settle = SETTLE_MINUTES * 60
+    training_error = None
     while time.monotonic() - started < deadline_minutes * 60:
-        workload.train(host_port, 50)
-        requests += 50
+        try:
+            workload.train(host_port, 50)
+            requests += 50
+        except (OSError, RuntimeError, ValueError) as exc:
+            # A failure after learning has finished must not discard a completed
+            # recording. Keep the error in metadata and count only full batches.
+            if time.monotonic() - started < settle:
+                raise
+            profile = container_profile(pod, since)
+            if not finished(profile) or not profile["spec"].get("syscalls"):
+                raise
+            training_error = f"{type(exc).__name__}: {exc}"
+            break
         profile = container_profile(pod, since)
         if time.monotonic() - started > settle and finished(profile) and profile["spec"].get("syscalls"):
             break
         time.sleep(1)
     if not finished(profile) or not profile["spec"].get("syscalls"):
+        if profile:
+            (directory / "incomplete-profile.json").write_text(json.dumps(profile, indent=2) + "\n")
         raise RuntimeError(f"no complete profile with syscalls after {deadline_minutes} minutes")
     names = set(profile["spec"]["syscalls"])
     (directory / "containerprofile.json").write_text(json.dumps(profile, indent=2) + "\n")
@@ -111,6 +131,8 @@ def record(target, version, output, deadline_minutes, host_port):
                 "train_requests": requests, "learning_seconds": round(time.monotonic() - started),
                 "annotations": profile["metadata"]["annotations"],
                 "learning_period": profile["metadata"].get("labels", {}).get("kubescape.io/learning-period")}
+    if training_error is not None:
+        metadata["training_error"] = training_error
     (directory / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
     kubectl("delete", "pod", pod, "--wait=false")
     return len(names), requests
