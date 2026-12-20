@@ -1,6 +1,8 @@
 name: Syscall review
 on:
   pull_request:
+    # labeled/unlabeled: adding syscall-change-approved re-runs the review.
+    types: [opened, synchronize, reopened, labeled, unlabeled]
     paths:
       - targets/watchdog/**
       - cmd/**
@@ -40,9 +42,15 @@ jobs:
               --output "$work/raw.json" --explained-output "$RUNNER_TEMP/$version-trace.json" \
               -- "$work/watchdog"
           done
+      # New syscalls fail the check until a reviewer adds the
+      # syscall-change-approved label; the report is produced either way.
       - uses: ./
+        id: review
         with:
           base: ${{ runner.temp }}/base-trace.json
           head: ${{ runner.temp }}/head-trace.json
           phase: all
-          fail-on-added: 'true'
+          fail-on-added: ${{ contains(github.event.pull_request.labels.*.name, 'syscall-change-approved') && 'false' || 'true' }}
+      - name: Note the approval
+        if: steps.review.outputs.added-count != '0' && contains(github.event.pull_request.labels.*.name, 'syscall-change-approved')
+        run: echo "**Approved:** the new syscalls were accepted with the \`syscall-change-approved\` label." >> "$GITHUB_STEP_SUMMARY"

@@ -32,6 +32,20 @@ jobs:
           fail-on-added: 'true'
 ```
 
+### 審核後放行
+
+新增 syscall 不一定是問題（例如本來就要加網路功能）。讓 reviewer 用標籤核准：workflow 監聽 `labeled`／`unlabeled`，PR 帶有 `syscall-change-approved` 標籤時把 `fail-on-added` 設成 `false`。報告照樣產生，check 轉綠，PR 時間軸留下誰在何時核准。
+
+```yaml
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+...
+          fail-on-added: ${{ contains(github.event.pull_request.labels.*.name, 'syscall-change-approved') && 'false' || 'true' }}
+```
+
+本 repo 的 [`.github/workflows/syscall-review.yml`](../.github/workflows/syscall-review.yml) 就是這樣設定：PR 改到 `targets/watchdog/` 或錄製器時，錄製 base 與 head 兩版 watchdog 並比較。要讓核准真的有約束力，在 branch protection 把這個 check 設為必要，並限制誰能加標籤（有 triage 以上權限的人才能加）。
+
 在 SandSmith 自己的 checkout 可用 `uses: ./`。若 trace 在 CI 內生成，先 checkout 並建置兩個版本，各自錄製同一 workload，再將檔案路徑傳給 action。使用 rich trace 可保留目標建置時的 ELF/DWARF 歸因結果。僅有 raw trace 時，runner 必須能存取對應二進位與符號。
 
 | 輸入 | 說明 |
