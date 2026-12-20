@@ -4,6 +4,7 @@ package recorder
 
 import (
 	"context"
+	"debug/elf"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -132,9 +133,10 @@ type supervisor struct {
 	reported      map[string]bool
 	attackLines   []string
 
-	reap      sync.Mutex   // held while ptrace stops are pending, so the reaper cannot take them
-	confineMu sync.Mutex   // one process at a time is confined
-	injecting atomic.Int64 // thread whose Landlock calls are being injected: let them through
+	reap       sync.Mutex   // held while ptrace stops are pending, so the reaper cannot take them
+	confineMu  sync.Mutex   // one process at a time is confined
+	injecting  atomic.Int64 // thread whose Landlock calls are being injected: let them through
+	execLocked atomic.Bool  // processes still initializing may only execute the target (lockExec)
 
 	symbolMu   sync.Mutex // the symbolizer caches are not safe for concurrent use
 	symbolizer *symbolizer
@@ -239,7 +241,7 @@ func (sv *supervisor) phase(tid, number int) (tgid int, serving, confine bool, e
 		}
 	}
 	if !current.runtime && (number == sv.transition || (sv.after > 0 && time.Since(sv.start) >= sv.after)) {
-		current.runtime, confine = true, sv.rules != nil
+		current.runtime, confine = true, sv.rules != nil || sv.needsExecLock()
 		if confine {
 			sv.held[tgid] = []seccompNotif{}
 		}
@@ -260,7 +262,13 @@ func (sv *supervisor) confine(tgid int, start string) {
 	sv.confineMu.Lock()
 	defer sv.confineMu.Unlock()
 	sv.reap.Lock()
-	err := sv.confineThreads(tgid)
+	var err error
+	if sv.rules != nil {
+		err = sv.confineThreads(tgid, sv.rules, sv.handled)
+	}
+	if err == nil && sv.needsExecLock() && sv.execLocked.CompareAndSwap(false, true) {
+		err = sv.lockExec(tgid) // before this process's held calls are answered
+	}
 	sv.reap.Unlock()
 	defer func() { // answer the held calls; ones whose caller confine interrupted get ENOENT
 		sv.mu.Lock()
@@ -277,6 +285,94 @@ func (sv *supervisor) confine(tgid int, start string) {
 	}
 }
 
+// needsExecLock: training saw no exec once serving had begun.
+func (sv *supervisor) needsExecLock() bool {
+	return !sv.allowed[unix.SYS_EXECVE] && !sv.allowed[unix.SYS_EXECVEAT] && !sv.execLocked.Load()
+}
+
+// lockExec runs when the first process starts serving. Processes that never
+// serve (a master, PostgreSQL's background processes) keep initialization's
+// freedom, and a worker that corrupts their shared memory (CVE-2019-0211)
+// could make one run a shell. Each gets a Landlock layer that handles only
+// execution and allows only the target and its ELF interpreter, so a master
+// can still re-execute itself on reload (HAProxy). Landlock checks the path
+// in the kernel; judging execve's path argument here could be raced.
+func (sv *supervisor) lockExec(serving int) error {
+	exe, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", sv.root))
+	if err != nil {
+		return err
+	}
+	rules := []landlockRule{{exe, unix.LANDLOCK_ACCESS_FS_EXECUTE}}
+	if interpreter := elfInterpreter(exe); interpreter != "" {
+		rules = append(rules, landlockRule{interpreter, unix.LANDLOCK_ACCESS_FS_EXECUTE})
+	}
+	done := map[int]bool{serving: true}
+	for { // a process forked meanwhile by one not yet locked is found by the next scan
+		fresh := false
+		for _, tgid := range descendants(sv.root) {
+			sv.mu.Lock()
+			isServing := sv.procs[tgid].runtime
+			sv.mu.Unlock()
+			if done[tgid] || isServing { // serving processes cannot exec: the runtime layer denies it
+				continue
+			}
+			fresh, done[tgid] = true, true
+			if err := sv.confineThreads(tgid, rules, unix.LANDLOCK_ACCESS_FS_EXECUTE); err != nil && !exiting(tgid) {
+				return fmt.Errorf("exec lock of %d: %w", tgid, err)
+			}
+		}
+		if !fresh {
+			return nil
+		}
+	}
+}
+
+// descendants lists root and every process below it.
+func descendants(root int) []int {
+	entries, _ := os.ReadDir("/proc")
+	parent := map[int]int{}
+	for _, entry := range entries {
+		if pid, err := strconv.Atoi(entry.Name()); err == nil {
+			if _, ppid, err := readStatusIDs(pid); err == nil {
+				parent[pid] = ppid
+			}
+		}
+	}
+	return treeOf(root, parent)
+}
+
+func treeOf(root int, parent map[int]int) []int {
+	var tree []int
+	for pid := range parent {
+		for p, depth := pid, 0; p > 1 && depth < 64; p, depth = parent[p], depth+1 {
+			if p == root {
+				tree = append(tree, pid)
+				break
+			}
+		}
+	}
+	slices.Sort(tree)
+	return tree
+}
+
+// elfInterpreter returns a dynamic executable's PT_INTERP, which execve also opens for execution.
+func elfInterpreter(path string) string {
+	file, err := elf.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	for _, prog := range file.Progs {
+		if prog.Type == elf.PT_INTERP {
+			data := make([]byte, prog.Filesz)
+			if _, err := prog.ReadAt(data, 0); err == nil {
+				return strings.TrimRight(string(data), "\x00")
+			}
+		}
+	}
+	return ""
+}
+
 // hold queues a call from a process that is being confined.
 func (sv *supervisor) hold(tgid int, n seccompNotif) bool {
 	sv.mu.Lock()
@@ -288,7 +384,7 @@ func (sv *supervisor) hold(tgid int, n seccompNotif) bool {
 	return confining
 }
 
-func (sv *supervisor) confineThreads(tgid int) error {
+func (sv *supervisor) confineThreads(tgid int, rules []landlockRule, handled uint64) error {
 	runtime.LockOSThread() // every ptrace request must come from the attaching thread
 	defer runtime.UnlockOSThread()
 	done := map[int]bool{}
@@ -313,7 +409,7 @@ func (sv *supervisor) confineThreads(tgid int) error {
 			}
 			if err == nil {
 				sv.injecting.Store(int64(tid))
-				err = installLandlock(tid, info, sv.rules, sv.handled)
+				err = installLandlock(tid, info, rules, handled)
 				sv.injecting.Store(0)
 			}
 			unix.PtraceDetach(tid) //nolint:errcheck
@@ -811,9 +907,8 @@ func exiting(tid int) bool {
 // ioWorker reports an io_uring worker (PF_IO_WORKER): a kernel thread listed
 // among the process's tasks that never enters a syscall from user space, so
 // seizing it to a syscall entry would wait forever.
-// shortcut: its credentials come from the thread that started the ring, so a
-// ring set up before the transition serves file requests without Landlock;
-// deny io_uring_setup and io_uring_enter in the runtime layer when that matters.
+// Ring requests are still checked against the submitter's Landlock domain
+// (a ring set up before the transition could not open /etc/passwd after it).
 func ioWorker(tid int) bool {
 	data, _ := os.ReadFile(fmt.Sprintf("/proc/%d/stat", tid))
 	return ioWorkerStat(string(data))

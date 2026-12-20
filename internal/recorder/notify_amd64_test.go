@@ -5,6 +5,8 @@ package recorder
 import (
 	"os"
 	"os/exec"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -97,5 +99,29 @@ func TestIOWorkerStat(t *testing.T) {
 	thread := "351 (mariadbd) S 1 14 14 0 -1 1077936192 0 0 0 0"
 	if !ioWorkerStat(worker) || ioWorkerStat(thread) || ioWorkerStat("") {
 		t.Fatal("PF_IO_WORKER misread")
+	}
+}
+
+func TestExecLockTree(t *testing.T) {
+	// 10 is the target, 11 its worker, 12 the worker's child; 20 is outside.
+	parent := map[int]int{10: 5, 11: 10, 12: 11, 20: 1, 5: 1}
+	if got := treeOf(10, parent); !slices.Equal(got, []int{10, 11, 12}) {
+		t.Fatalf("treeOf = %v", got)
+	}
+	if got := elfInterpreter("/proc/self/exe"); got != "" { // the test binary is static (CGO off) or dynamic
+		if _, err := os.Stat(got); err != nil {
+			t.Fatalf("interpreter %q: %v", got, err)
+		}
+	}
+	if got := elfInterpreter("/bin/sh"); !strings.Contains(got, "ld-linux") {
+		t.Fatalf("interpreter of /bin/sh = %q", got)
+	}
+	sv := &supervisor{allowed: map[int]bool{}}
+	if !sv.needsExecLock() {
+		t.Fatal("no exec lock without a recorded exec")
+	}
+	sv.allowed[unix.SYS_EXECVE] = true
+	if sv.needsExecLock() {
+		t.Fatal("exec lock although training saw an exec while serving")
 	}
 }

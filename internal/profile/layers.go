@@ -77,7 +77,25 @@ func available(info *arch.Info, names []string) []string {
 	return kept
 }
 
-func BuildLayers(trace *recorder.Trace, extra []string) (outer, runtime *DockerProfile, err error) {
+// ioURing runs file and socket operations that seccomp never sees: through a
+// ring, a serving process that was denied socket() still opened a UDP socket
+// and sent a packet (Landlock limits TCP only). Dropped unless allowed;
+// libraries fall back to ordinary calls when io_uring_setup fails, as under
+// Docker's default profile.
+var ioURing = []string{"io_uring_setup", "io_uring_enter", "io_uring_register"}
+
+func dropNames(policy *DockerProfile, names []string) {
+	kept := policy.Syscalls[:0]
+	for _, rule := range policy.Syscalls {
+		rule.Names = slices.DeleteFunc(rule.Names, func(name string) bool { return slices.Contains(names, name) })
+		if len(rule.Names) > 0 {
+			kept = append(kept, rule)
+		}
+	}
+	policy.Syscalls = kept
+}
+
+func BuildLayers(trace *recorder.Trace, extra []string, allowIOURing bool) (outer, runtime *DockerProfile, err error) {
 	info, err := arch.GetInfo(trace.Arch)
 	if err != nil {
 		return nil, nil, err
@@ -98,6 +116,10 @@ func BuildLayers(trace *recorder.Trace, extra []string) (outer, runtime *DockerP
 	names := available(info, append(append(base.Names, launcherBase...), RuntimeBase...))
 	names = append(names, extra...)
 	outer, err = Build(trace, "all", names)
+	if err == nil && !allowIOURing {
+		dropNames(outer, ioURing)
+		dropNames(runtime, ioURing)
+	}
 	return outer, runtime, err
 }
 
