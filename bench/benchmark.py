@@ -59,9 +59,8 @@ def build(target, version, log):
 
 
 def get_workload(target):
-    protocol = target if target in ("redis", "memcached", "mosquitto", "haproxy", "nats", "etcd", "gunicorn", "postgres", "apache",
-                                    "prometheus", "fastify", "envoy", "mariadb", "jetty", "rabbitmq") else "http"
-    return importlib.import_module(f"workloads.{protocol}")
+    module = target.replace("-", "_")
+    return importlib.import_module(f"workloads.{module if (BENCH / 'workloads' / f'{module}.py').exists() else 'http'}")
 
 
 def policy_options(profile):
