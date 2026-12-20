@@ -2,6 +2,32 @@
 
 2026-12-20，在 Linux 7.0 x86-64 上以 Docker 執行。最新的完整結果是下面的「v0.8.1：18 支程式三輪」；之後各節是更早版本的紀錄（基準 `output/bench-v3/`、SandSmith `output/bench-v4/`、SPO `output/bench-spoc-v4/`），這些原始輸出已從本機清掉，數字保留作為歷史紀錄。指標的詳細定義見 [`bench/README.md`](../bench/README.md)。
 
+## v0.8.3：18 支程式五方法同場比較
+
+2026-12-21。v0.8.3（見 [security-tests.md](security-tests.md) 修掉的漏洞）在 `output/repeat-v83/`、`output/holdout-v83/` 錄的兩層規則，和 Docker RuntimeDefault、SPO（spoc v1.1.3 官方預設）、Kubescape（node-agent 學到的 syscall，raw 與加上 OCI base）在同一場跑標準 suite 與程序內攻擊，每個方法一輪。結果在 `output/compare18/`，腳本 `output/rerun-scripts/compare18-v83.sh`。程序內攻擊只算五個方法都有結果的 15 個版本（Caddy、etcd 等靜態 Go 程式在 SPO、Kubescape 下的 ptrace 注入沒有結果，不算攔截）。
+
+| 方法 | 標準功能誤擋 | 外部探針擋下 | 程序內攻擊擋下（共同可測） | readiness 失敗 |
+|---|---:|---:|---:|---:|
+| Docker RuntimeDefault | 0/126（0%） | 36/180（20.00%） | 90/285（31.58%） | 0/36 |
+| SPO | 15/126（11.90%） | 56/180（31.11%） | 97/285（34.04%） | 0/36 |
+| Kubescape-raw | 20/126（15.87%） | 70/180（38.89%） | 150/285（52.63%） | 1/36 |
+| Kubescape-OCI | 20/126（15.87%） | 35/180（19.44%） | 90/285（31.58%） | 1/36 |
+| SandSmith | 16/126（12.70%） | 176/180（97.78%） | 266/285（93.33%） | 4/36 |
+
+排除 fastify、jetty、rabbitmq（JIT／延遲載入原生程式庫，和 W^X 衝突）的 30 個版本：
+
+| 方法 | 標準功能誤擋 | 外部探針擋下 | 程序內攻擊擋下（共同可測） |
+|---|---:|---:|---:|
+| SPO | 13/108（12.04%） | 48/150（32.00%） | 83/247（33.60%） |
+| Kubescape-raw | 18/108（16.67%） | 58/150（38.67%） | 130/247（52.63%） |
+| Kubescape-OCI | 18/108（16.67%） | 29/150（19.33%） | 78/247（31.58%） |
+| SandSmith | 2/108（1.85%） | 146/150（97.33%） | 230/247（93.12%） |
+
+- SandSmith 的誤擋：jetty、rabbitmq 4 個版本起不來（W^X），fastify 的 `/file` 路由（錄製沒跑到），postgres 的 vacuum_checkpoint。
+- SPO 的誤擋分散在 lighttpd 1.4.54、nats、prometheus、postgres（66.67%）、envoy、jetty、redis；Kubescape 在 lighttpd 1.4.54（起不來）、apache、gunicorn、haproxy、mariadb、nats、prometheus、jetty、redis。
+- SandSmith 沒擋下的外部探針是 haproxy、envoy 的 network（服務本身會開 socket）；程序內攻擊是 etcd、haproxy 的 `socket_inet`／`connect`。
+- Kubescape 的學習請求數（約 19,000）遠多於 SPO、SandSmith 的 50 次訓練。
+
 ## v0.8.1：18 支程式三輪
 
 凍結的 v0.8.1（`sandsmith version`；runtime 層用 seccomp user notification，Landlock 路徑在切換時注入；sha256 `768d762c…dcd`）。每輪重新錄製、匯出兩層、跑標準 suite（含程序內攻擊）；開發用的 5 支另外跑 extended suite。12 支重複試驗程式加 6 支 holdout（規則凍結後才第一次跑，沒有為它們調整）。正確性 4 個 job 平行跑，時間另外序列量（`bench/time_overhead.py`）。結果在 `output/repeat-v81/`、`output/holdout-v81/`，腳本 `output/rerun-scripts/experiments-v81.sh`。

@@ -20,18 +20,23 @@
 
 ## 和競品比較：有實測的
 
-同一批程式、同一套負載和攻擊（[testing.md](testing.md)）：
+18 支程式、36 個版本，同一場跑同一套負載和攻擊（v0.8.3，[testing.md](testing.md)）。Kubescape 是 ARMO 的開源引擎（node-agent 學到的 syscall 轉成 Docker 規則，raw＝只用學到的，OCI＝加上 OCI 啟動需要的 syscall）：
 
-| | 誤擋（5 支，48 項） | 新功能誤擋（44 項） | 外部探針 | 程序內攻擊 |
-|---|---|---|---|---|
-| Docker RuntimeDefault | 0 | 0% | 20% | 35% |
-| **SPO（spoc v1.1.3，官方預設）** | 3 項 | 15.91% | 36% | 40% |
-| spoc 只用錄到的 syscall | 容器起不來 | — | — | — |
-| **SandSmith** | **0** | **11.36%** | **100%** | **100%** |
+| | 標準功能誤擋 | 外部探針擋下 | 程序內攻擊擋下（共同可測） |
+|---|---:|---:|---:|
+| Docker RuntimeDefault | 0/126（0%） | 20.00% | 31.58% |
+| SPO（spoc v1.1.3，官方預設） | 15/126（11.90%） | 31.11% | 34.04% |
+| Kubescape-raw | 20/126（15.87%） | 38.89% | 52.63% |
+| Kubescape-OCI | 20/126（15.87%） | 19.44% | 31.58% |
+| **SandSmith** | 16/126（12.70%） | **97.78%** | **93.33%** |
+| 排除 JIT runtime（fastify、jetty、rabbitmq）：SPO | 13/108（12.04%） | 32.00% | 33.60% |
+| 排除 JIT runtime：Kubescape-raw | 18/108（16.67%） | 38.67% | 52.63% |
+| 排除 JIT runtime：**SandSmith** | **2/108（1.85%）** | **97.33%** | **93.12%** |
 
-- **SPO：有贏過，而且是全面的。** 誤擋比 SPO 少，攔截率高很多。原因是 SPO 只有一層：為了讓容器起得來，必須加上 OCI 啟動需要的一大串 syscall，這些在服務期間也一直開著。
-- **v0.8.1 擴大到 18 支程式**：14 支三輪都是 0% 誤擋，外部探針 16 支 100%，程序內攻擊 10 支裡 8 支 100%。
-- **Kubescape：已完成五支程式、十個版本的 syscall 學習對照。** 修正 Storage LIST 省略 syscall 清單的問題後，raw 規則標準功能誤擋 6/48、外部探針攔截 40%、共同可測程序內攻擊攔截 70/119（58.82%），加入 OCI base syscalls 之後誤擋相同、攔截率下降至 20% 與 42/119（35.29%）。同場 SandSmith 標準誤擋 0/48、外部探針與共同可測的程序內攻擊均 100%。完整比較與限制見 [Kubescape benchmark](kubescape-benchmark.md)。ARMO 商用 seccomp 產生功能 [8] 尚無測試管道。
+- **攔截率三倍左右，而且不分程式。** SPO、Kubescape 只有一層：為了讓容器起得來，啟動要的 syscall 在服務期間也一直開著。SandSmith 的 runtime 層只留服務需要的。
+- **誤擋：一般服務遠低於競品，JIT runtime 反過來。** 排除 3 支 JIT runtime 後 SandSmith 只有 2 項誤擋（postgres 的 vacuum_checkpoint），SPO 13 項、Kubescape 18 項。但 fastify、jetty、rabbitmq 和 W^X 衝突（jetty、rabbitmq 起不來），把 SandSmith 的總誤擋拉到 12.70%，和 SPO 差不多。這是目前最大的弱點。
+- **真實漏洞**：Apache 路徑穿越讀 `/etc/passwd` 只有 SandSmith 擋下，見下方。
+- Kubescape 的學習請求數（約 19,000）遠多於 SPO 和 SandSmith 的 50 次訓練，這個條件對 Kubescape 有利。ARMO 商用 seccomp 產生功能 [8] 尚無測試管道。
 - **Inspektor Gadget、KubeArmor：沒測過。** Inspektor Gadget 的 `advise seccomp-profile` 和 SPO 一樣是錄製產生單層 profile [9]，推論結果會接近 SPO。
 
 ### 真實漏洞
