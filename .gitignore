@@ -26,3 +26,8 @@ venv/
 Thumbs.db
 *.swp
 *~
+
+# Internal docs: business strategy, work list, course rubric
+docs/product-status.md
+docs/todo.md
+docs/PPC Final Project.txt

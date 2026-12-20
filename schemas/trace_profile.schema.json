@@ -55,7 +55,7 @@
     },
     "uprobe_attached": {
       "type": "boolean",
-      "description": "True if the phase-transition uprobe was successfully attached; false if all events default to init."
+      "description": "Whether the legacy recorder attached an actual uprobe. Other recorder backends may partition events using different transition mechanisms."
     },
     "duration_sec": {
       "type": "number",
@@ -139,6 +139,13 @@
           "description": "Ordered user-space instruction pointer addresses from innermost frame outward.",
           "items": {
             "$ref": "#/definitions/hexAddress"
+          }
+        },
+        "memory_maps": {
+          "type": "array",
+          "description": "Event-local executable mappings when different processes reuse virtual addresses. Omitted for legacy traces.",
+          "items": {
+            "$ref": "#/definitions/memoryMapEntry"
           }
         }
       }

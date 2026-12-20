@@ -1,0 +1,42 @@
+name: SandSmith syscall review
+description: Compare two recorded syscall traces and report behavior changes in a pull request check.
+inputs:
+  base:
+    description: Path to the baseline trace JSON.
+    required: true
+  head:
+    description: Path to the updated trace JSON.
+    required: true
+  phase:
+    description: Phase to compare (all, init, or runtime).
+    default: all
+  fail-on-added:
+    description: Fail the check when a new syscall is observed.
+    default: 'true'
+outputs:
+  added-count:
+    description: Number of added syscall names.
+    value: ${{ steps.compare.outputs.added-count }}
+  removed-count:
+    description: Number of removed syscall names.
+    value: ${{ steps.compare.outputs.removed-count }}
+  report-path:
+    description: Absolute path to the Markdown report.
+    value: ${{ steps.compare.outputs.report-path }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@v6
+      with:
+        go-version-file: ${{ github.action_path }}/go.mod
+        cache: false
+    - name: Compare syscall traces
+      id: compare
+      shell: bash
+      env:
+        TRACE_BASE: ${{ inputs.base }}
+        TRACE_HEAD: ${{ inputs.head }}
+        TRACE_PHASE: ${{ inputs.phase }}
+        FAIL_ON_ADDED: ${{ inputs.fail-on-added }}
+        ACTION_DIRECTORY: ${{ github.action_path }}
+      run: bash "$ACTION_DIRECTORY/tools/action-review.sh"

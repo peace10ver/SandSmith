@@ -1,0 +1,95 @@
+{
+  "nginx": {
+    "versions": [
+      "1.17.1",
+      "1.18.0"
+    ],
+    "command": [
+      "/opt/nginx/sbin/nginx",
+      "-c",
+      "/bench/nginx.conf",
+      "-g",
+      "daemon off;"
+    ],
+    "transition_syscall": "accept4"
+  },
+  "redis": {
+    "versions": [
+      "5.0.7",
+      "6.0.20"
+    ],
+    "command": [
+      "/usr/local/bin/redis-server",
+      "--port",
+      "8080",
+      "--bind",
+      "0.0.0.0",
+      "--protected-mode",
+      "no",
+      "--save",
+      "",
+      "--appendonly",
+      "no",
+      "--dir",
+      "/tmp"
+    ],
+    "transition_syscall": "accept",
+    "allow_from": {
+      "rdbSaveBackground": [
+        "clone",
+        "fsync",
+        
+        "pipe2",
+        "rename",
+        "rt_sigaction",
+        "set_robust_list"
+      ]
+    }
+  },
+  "memcached": {
+    "versions": [
+      "1.5.21",
+      "1.6.9"
+    ],
+    "command": [
+      "/usr/local/bin/memcached",
+      "-p",
+      "8080",
+      "-U",
+      "0",
+      "-m",
+      "16",
+      "-t",
+      "2"
+    ],
+    "transition_syscall": "accept4"
+  },
+  "lighttpd": {
+    "versions": [
+      "1.4.54",
+      "1.4.59"
+    ],
+    "command": [
+      "/usr/local/sbin/lighttpd",
+      "-D",
+      "-f",
+      "/bench/lighttpd.conf"
+    ],
+    "transition_syscall": "accept4"
+  },
+  "caddy": {
+    "versions": [
+      "2.8.4",
+      "2.9.1"
+    ],
+    "command": [
+      "/usr/local/bin/caddy",
+      "run",
+      "--config",
+      "/bench/Caddyfile",
+      "--adapter",
+      "caddyfile"
+    ],
+    "transition_syscall": "accept4"
+  }
+}

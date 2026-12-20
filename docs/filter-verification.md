@@ -1,0 +1,37 @@
+# Runtime BPF 形式驗證
+
+`tools/verify_filter.py` 使用 Z3 檢查 launcher 實際安裝的 amd64 classic BPF 指令。`tools/filter-bpf` 讀取 exporter 的 `runtime.json`，使用同一個 `ReadRuntime` 解析規則，再呼叫與 `sandsmith run` 共用的 filter generator，輸出指令位元組及 syscall 編號。
+
+## 執行
+
+需要 Go 1.23 以上及 Python 的 `z3-solver`。
+
+```bash
+python3 -m venv output/_toolchain/z3-venv
+output/_toolchain/z3-venv/bin/pip install z3-solver
+go build -o output/filter-bpf ./tools/filter-bpf
+
+output/_toolchain/z3-venv/bin/python tools/verify_filter.py \
+  output/bench-layers-v3/redis/5.0.7/runtime.json --bpf-tool output/filter-bpf
+
+# 驗證啟用 --allow-from 時的 BPF 版本
+output/_toolchain/z3-venv/bin/python tools/verify_filter.py \
+  output/bench-layers-v3/redis/5.0.7/runtime.json --bpf-tool output/filter-bpf --trace-rest
+```
+
+也可以省略 `--bpf-tool`，工具會透過 Go 執行 filter generator。驗證任何一項出現反例或 Z3 無法判定時，以非零狀態結束。
+
+## 驗證範圍
+
+Z3 將 syscall number、audit architecture、instruction pointer 及六個 64-bit arguments 視為符號輸入，依 BPF 的 load、conditional jump 和 return 指令求出精確的 return action。每個性質都查詢其否定是否可滿足。UNSAT 表示在模型內不存在反例；SAT 則列出反例。
+
+- 完整 runtime 白名單語意等價，包括所有 32-bit syscall 編號及參數。
+- 非 x86-64 audit architecture 回 KILL_PROCESS。
+- `clone3` 回 ENOSYS。
+- `mmap`、`mprotect` 帶 PROT_EXEC 回 EPERM。
+- `clone` 缺少 CLONE_THREAD 時，普通模式回 EPERM，allow-from 模式交由 launcher 判斷。
+- 14 個危險 syscall（execve、execveat、memfd_create、socket、connect、ptrace、process_vm_readv、mount、unshare、setns、bpf、keyctl、io_uring_setup、setuid），普通模式一律回 EPERM，allow-from 模式一律回 TRACE。
+
+2026-12-20 以 `output/bench-layers-v3/` 十個 runtime profile 驗證兩種模式，20 次皆通過全部 20 個性質。將 `execve` 加入 Redis 5.0.7 的 runtime profile 進行反例測試，Z3 找到 syscall 59 的反例，工具以狀態 1 結束。詳細輸出位於 `output/filter-verification/`。
+
+驗證涵蓋實際的 runtime BPF 指令及其 return action。TRACE 後的呼叫鏈判斷、ptrace 注入是否完成、kernel BPF 驗證器、外層 OCI filter、路徑與資料權限，需由其他測試或分析處理。尤其 `--allow-from` 的最終放行結果取決於 launcher 的呼叫堆疊與函式清單。

@@ -1,0 +1,22 @@
+# Kubescape operator 1.43.0 values for bench/kubescape_record.py: only runtime
+# observability (learning) is on; learning windows are shortened for the bench.
+clusterName: sandsmith-ks
+capabilities:
+  configurationScan: disable
+  nodeScan: disable
+  nodeSbomGeneration: disable
+  vulnerabilityScan: disable
+  relevancy: disable
+  networkPolicyService: disable
+  networkEventsStreaming: disable
+  admissionController: disable
+  httpDetection: disable
+  nodeProfileService: disable
+  runtimeObservability: enable
+  seccompProfileService: enable
+  kubescapeOffline: enable  # no update checks or daily reports leave the machine
+nodeAgent:
+  config:
+    learningPeriod: 3m
+    maxLearningPeriod: 6m
+    updatePeriod: 1m
