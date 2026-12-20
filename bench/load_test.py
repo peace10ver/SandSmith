@@ -22,7 +22,8 @@ HTTP = ("nginx", "lighttpd", "caddy", "apache", "gunicorn", "haproxy", "envoy", 
 def load(target, port, seconds):
     if target == "redis":
         command = ["docker", "run", "--rm", "--network", "host", "sandsmith-redis-tests:6.0.20", "src/redis-benchmark",
-                   "-h", "127.0.0.1", "-p", str(port), "-c", "64", "-n", str(20000 * seconds), "-q", "--csv"]
+                   "-h", "127.0.0.1", "-p", str(port), "-c", "64", "-t", "set,get,incr,lpush,lpop",
+                   "-n", str(10000 * seconds), "-q", "--csv"]  # about `seconds` at ~50k requests/s per test
     else:
         command = ["docker", "run", "--rm", "--network", "host", "sandsmith-wrk:1", "wrk", "-t4", "-c64",
                    f"-d{seconds}s", "--timeout", "5s", f"http://127.0.0.1:{port}{PATHS.get(target, '/index.html')}"]
@@ -42,7 +43,8 @@ def main():
     parser.add_argument("--target", action="append", choices=(*HTTP, "redis"))
     parser.add_argument("--duration", type=int, default=300)
     parser.add_argument("--control-duration", type=int, default=60, help="unconfined control run")
-    parser.add_argument("--layers", default="output/repeat-v83/r1/layers/{target}/{version}")
+    parser.add_argument("--layers", default="output/repeat-v83/r1/layers/{target}/{version}",
+                        help="a missing target falls back to the same path under holdout-")
     parser.add_argument("--go-recorder", type=Path, default=ROOT / "output" / "sandsmith-v83")
     parser.add_argument("--output", type=Path, default=ROOT / "output" / "load")
     args = parser.parse_args()
@@ -51,9 +53,12 @@ def main():
     for target in args.target or (*HTTP, "redis"):
         version = TARGETS[target]["versions"][0]
         workload = get_workload(target)
+        target_args = argparse.Namespace(**vars(args))
+        if not Path(args.layers.format(target=target, version=version)).exists():
+            target_args.layers = args.layers.replace("repeat-", "holdout-")
         directory = args.output / target / version
         directory.mkdir(parents=True, exist_ok=True)
-        for label, profile, runtime in methods(target, version, args):
+        for label, profile, runtime in methods(target, version, target_args):
             if label == "RuntimeDefault":
                 continue
             seconds = args.control_duration if label == "unconfined" else args.duration

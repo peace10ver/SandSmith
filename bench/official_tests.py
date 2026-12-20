@@ -53,6 +53,7 @@ def main():
     parser.add_argument("--kubescape", default="output/bench-kubescape-recordings/{target}/{version}/kubescape.json")
     parser.add_argument("--go-recorder", type=Path, default=ROOT / "output" / "sandsmith-v83")
     parser.add_argument("--output", type=Path, default=ROOT / "output" / "official-redis")
+    parser.add_argument("--method", action="append", help="run only these methods (unconfined always runs)")
     args = parser.parse_args()
     summary = []
     for version in args.version or TARGETS["redis"]["versions"]:
@@ -60,6 +61,8 @@ def main():
         directory.mkdir(parents=True, exist_ok=True)
         results = {}
         for label, profile, runtime in methods("redis", version, args):
+            if args.method and label != "unconfined" and label not in args.method:
+                continue
             results[label] = {}
             for unit in units(version):
                 print(f"  redis:{version} / {label} / {unit}", flush=True)

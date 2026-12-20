@@ -60,10 +60,15 @@ var RuntimeBase = []string{
 	"write", "writev", "pwrite64", "pwritev", "pwritev2", "sendto", "sendmsg", "sendfile",
 	"fadvise64",          // page-cache hint on a held fd (PostgreSQL)
 	"fsync", "fdatasync", // flush a held fd (PostgreSQL TRUNCATE, Redis BGSAVE)
-	"getrusage", // own CPU accounting (Redis INFO, PostgreSQL)
+	"fallocate",        // reserve space in a held fd (Prometheus cuts a head chunk file after minutes of samples)
+	"getrusage",        // own CPU accounting (Redis INFO, PostgreSQL)
+	"uname", "sysinfo", // system facts any process may read (Redis INFO, SORT; Docker's default allows both)
+	"pipe", "pipe2", // an anonymous pipe reaches nothing outside the process (Redis BGREWRITEAOF, Lua)
 	"lseek", "fstat", "newfstatat", "fcntl", "close", "shutdown",
 	"getsockopt", "setsockopt", "getsockname", "getpeername",
 	"epoll_wait", "epoll_pwait", "epoll_ctl", "poll", "ppoll", "exit", "exit_group",
+	"select", "pselect6", // poll's older form on held fds (Apache under load)
+	"rt_sigaction", "timer_settime", "timer_gettime", // own signal handlers and timers (HAProxy under load)
 }
 
 // available drops names the architecture does not have (e.g. poll on arm64).
@@ -114,6 +119,9 @@ func BuildLayers(trace *recorder.Trace, extra []string, allowIOURing bool) (oute
 	// Filters stack, so the outer layer must also allow every runtime-base call.
 	// The reference OCI list contains calls specific to other architectures.
 	names := available(info, append(append(base.Names, launcherBase...), RuntimeBase...))
+	if trace.Paths != nil { // the launcher adds these for Landlock to judge; the outer layer must not stop them first
+		names = append(names, available(info, recorder.LandlockPathCalls)...)
+	}
 	names = append(names, extra...)
 	outer, err = Build(trace, "all", names)
 	if err == nil && !allowIOURing {

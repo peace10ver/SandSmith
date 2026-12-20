@@ -7,7 +7,7 @@ SandSmith 是 Linux syscall 行為分析與 seccomp 加固工具，支援分階�
 需要 Linux 5.8+（`run` 的 Landlock 路徑規則需 5.13+、網路規則需 6.7+）、Go 1.23+ 及 GCC。一般使用者可直接錄製自己啟動的程式。
 
 ```bash
-CGO_ENABLED=0 go build -ldflags "-X main.version=v0.8.3" -o output/sandsmith ./cmd/sandsmith
+CGO_ENABLED=0 go build -ldflags "-X main.version=v0.8.4" -o output/sandsmith ./cmd/sandsmith
 
 gcc -g -O0 -fno-omit-frame-pointer targets/watchdog/watchdog.c -o output/watchdog
 
@@ -45,7 +45,7 @@ output/sandsmith diff --base baseline.json --head updated.json
 
 - [定位、優勢與競品比較](docs/positioning.md)
 - [測試結果（最新：v0.8.1 18 支程式三輪）](docs/testing.md)
-- [安全測試：真實漏洞重現與自我攻擊（v0.8.3）](docs/security-tests.md)
+- [安全測試：真實漏洞、官方測試套件、壓測與自我攻擊（v0.8.4）](docs/security-tests.md)
 - [Go CLI、Docker 兩層規則與 trace 格式](docs/go-recorder.md)
 - [Dataset、評測方法與重現指令](bench/README.md)
 

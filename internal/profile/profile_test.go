@@ -201,3 +201,23 @@ func TestLayersDropIOURing(t *testing.T) {
 		t.Fatal("--allow-io-uring dropped io_uring")
 	}
 }
+
+func TestOuterAllowsLandlockPathCalls(t *testing.T) {
+	trace := fixture()
+	trace.Paths = &recorder.FilePaths{Write: []string{"/tmp"}}
+	outer, _, err := BuildLayers(trace, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]bool{}
+	for _, rule := range outer.Syscalls {
+		for _, name := range rule.Names {
+			names[name] = true
+		}
+	}
+	for _, name := range []string{"renameat", "mkdirat", "unlinkat"} {
+		if !names[name] {
+			t.Errorf("outer layer lacks %s although Landlock judges paths", name)
+		}
+	}
+}

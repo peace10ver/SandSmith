@@ -2,19 +2,27 @@
 
 2026-12-20，在 Linux 7.0 x86-64 上以 Docker 執行。最新的完整結果是下面的「v0.8.1：18 支程式三輪」；之後各節是更早版本的紀錄（基準 `output/bench-v3/`、SandSmith `output/bench-v4/`、SPO `output/bench-spoc-v4/`），這些原始輸出已從本機清掉，數字保留作為歷史紀錄。指標的詳細定義見 [`bench/README.md`](../bench/README.md)。
 
-## v0.8.4-dev：JIT runtime 與輔助程序的 exec（局部驗證）
+## v0.8.4：18 支程式一輪
 
-2026-12-21。修兩件事（見 [security-tests.md](security-tests.md)）：已有可寫程式碼的程序（JIT）不再套 W^X；服務開始後初始化中程序的 exec 不再進 runtime 白名單，改由 exec lock 允許錄到的程式。7 支程式重新錄製、跑標準 suite 與程序內攻擊（`output/repeat-v84dev/`、`output/holdout-v84dev/`、RabbitMQ 在 `output/holdout-v84b/`）：
+2026-12-21。v0.8.4 的改動（見 [security-tests.md](security-tests.md)）：
+- 已有可寫程式碼的程序（JIT）不再套 W^X；
+- 服務開始後，初始化中程序的 exec 不再進 runtime 白名單，改由 exec lock 允許錄到的程式；
+- RuntimeBase 加入 `uname`、`sysinfo`、`pipe`、`pipe2`、`select`、`pselect6`、`rt_sigaction`、`timer_settime`、`timer_gettime`、`fallocate`；
+- 有路徑規則時，容器層也允許交給 Landlock 判斷的路徑類 syscall。
 
-| | v0.8.3 誤擋 | v0.8.4-dev 誤擋 | v0.8.4-dev 程序內攻擊擋下 |
-|---|---:|---:|---:|
-| rabbitmq | 100%（起不來） | 0% | 88.24%（放行 mprotect_rwx、socket_inet） |
-| jetty | 100%（起不來） | 33.33%（upload 的 utimensat 錄製沒跑到） | 94.12%（放行 mprotect_rwx） |
-| fastify | 33.33% | 33.33%（`/file` 的 ioctl） | 94.12%（放行 mprotect_rwx） |
-| nginx、apache、haproxy | 0% | 0% | 不變 |
-| postgres | 33.33% | 33.33% | — |
+18 支程式全部重新錄製，跑標準 suite 與程序內攻擊，開發用 5 支加 extended。結果在 `output/repeat-v84/`、`output/holdout-v84/`，腳本 `output/rerun-scripts/job.sh`（`TAG=v84`）。
 
-`mprotect_rwx` 在三支 JIT runtime 上放行是刻意的：它們本來就有可寫的程式碼，擋了也沒有保護效果。v0.8.3 的 RabbitMQ 規則因為 execve 進了白名單，程序內的 execve 攻擊會成功；v0.8.4-dev 擋下。
+| | v0.8.3 | v0.8.4 |
+|---|---:|---:|
+| 標準功能誤擋 | 16/126（12.70%） | 6/126（4.76%） |
+| 外部探針擋下 | 176/180（97.78%） | 176/180（97.78%） |
+
+- 剩下的誤擋：postgres 的 vacuum_checkpoint、fastify 的 `/file`（ioctl）、jetty 的 upload（utimensat），各 2 個版本、各 1/3，都是錄製沒跑到的路由。
+- rabbitmq 從 100% 降到 0%，jetty 從 100% 降到 33.33%（W^X 放寬）。其他 15 支和 v0.8.3 相同；extended 的 nginx、redis 仍各 16.67%。
+- 程序內攻擊：rabbitmq 88.24%（放行 `mprotect_rwx`、`socket_inet`），fastify、jetty 94.12%（放行 `mprotect_rwx`）。`mprotect_rwx` 在三支 JIT runtime 上放行是刻意的：它們本來就有可寫的程式碼，擋了也沒有保護效果。v0.8.3 的 RabbitMQ 規則因為 execve 進了白名單，程序內的 execve 攻擊會成功；v0.8.4 擋下。
+- etcd、fastify、jetty 的「RECORD FAILED」是單層 profile 的 launch_preflight，和 v0.8.1 相同，不影響兩層規則。
+
+同場的競品數字見下方 v0.8.3 一節（SPO 15/126、Kubescape 20/126；它們的規則沒有變）。
 
 ## v0.8.3：18 支程式五方法同場比較
 
