@@ -44,6 +44,8 @@ python3 bench/cve.py --target apache-cve --target redis-cve --target postgres \
 
 #5 的第一版直接在 seccomp 拒絕初始化程序的 `execve`，結果 HAProxy 的 graceful reload（master 重新執行自己）誤擋 33%；改成 Landlock 的版本 HAProxy 回到 0%，parent 執行 `/bin/sh` 得到 EACCES，重新執行自己仍可以。用 seccomp 判斷 execve 的路徑參數會有 TOCTOU（路徑在呼叫者記憶體裡，檢查後可以換掉），Landlock 由 kernel 判斷沒有這個問題。
 
+回歸測試：`bench/bypass/run.sh [sandsmith binary]` 編譯三個攻擊程式（io_uring、parent exec、`/proc/self/mem`），用 SandSmith 錄製、匯出後在 `sandsmith run` 下攻擊自己，CI 的 `bypass` job 每次 push 都會跑。v0.8.3 四項全過；v0.8.1 在 io_uring 和 parent exec 兩項失敗。
+
 ## 檢查過、已經防住的
 
 - **換 ABI**：runtime filter 先檢查 `AUDIT_ARCH_X86_64`，`int 0x80` 的 i386 呼叫直接 kill；x32 呼叫號碼帶 `0x40000000`，不符合任何白名單項目，交給 launcher 時在服務期間被拒絕。容器層只列 `SCMP_ARCH_X86_64`。
