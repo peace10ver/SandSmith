@@ -1,0 +1,62 @@
+{
+  "existing": [
+    {
+      "profile": "replicaset-local-path-provisioner-75f7fc7dc5-local-path-provisioner-bd15-11a4",
+      "namespace": "local-path-storage",
+      "list_syscalls": 0,
+      "get_syscalls": 23,
+      "resource_size": "26"
+    },
+    {
+      "profile": "pod-nginx-unprotected-nginx-09a0-d7af",
+      "namespace": "sandsmith-demo",
+      "list_syscalls": 0,
+      "get_syscalls": 0,
+      "resource_size": "3"
+    },
+    {
+      "profile": "pod-nginx-sandsmith-nginx-0c41-f0f2",
+      "namespace": "sandsmith-demo",
+      "list_syscalls": 0,
+      "get_syscalls": 0,
+      "resource_size": "3"
+    },
+    {
+      "profile": "pod-client-curl-ff89-120c",
+      "namespace": "sandsmith-demo",
+      "list_syscalls": 0,
+      "get_syscalls": 45,
+      "resource_size": "89"
+    }
+  ],
+  "pilot": [
+    {
+      "profile": "pod-ks-nginx-1-18-0-e7969b-target-9f42-24d5",
+      "list_syscalls": 0,
+      "get_syscalls": 88,
+      "status": "completed",
+      "completion": "partial"
+    },
+    {
+      "profile": "pod-ks-nginx-1-17-1-66c395-target-0324-8047",
+      "list_syscalls": 0,
+      "get_syscalls": 88,
+      "status": "completed",
+      "completion": "partial"
+    },
+    {
+      "profile": "pod-ks-redis-5-0-7-9e33a1-target-8498-0e9e",
+      "list_syscalls": 0,
+      "get_syscalls": 81,
+      "status": "completed",
+      "completion": "partial"
+    },
+    {
+      "profile": "pod-ks-redis-6-0-20-e7b37c-target-d7d7-3995",
+      "list_syscalls": 0,
+      "get_syscalls": 82,
+      "status": "completed",
+      "completion": "partial"
+    }
+  ]
+}

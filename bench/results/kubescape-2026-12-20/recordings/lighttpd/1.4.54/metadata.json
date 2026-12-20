@@ -1,0 +1,11 @@
+{
+  "image": "sandsmith-bench-lighttpd:1.4.54",
+  "learned_syscalls": 79,
+  "train_requests": null,
+  "learning_seconds": null,
+  "status": "completed",
+  "completion": "complete",
+  "learning_period": "6m",
+  "sync_checksum": "656f7d635f6041b0dca985e71712f378b3e18a8d8c6a72b37f07e167e16730b9",
+  "recovery": "Training timed out after the six-minute learning window had completed. Full profile recovered by GET; exact request count unavailable. Pod log reported fdevent_poll failed: Invalid argument."
+}

@@ -1,0 +1,11 @@
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+# Reproduce historical major versions from each release's main archive.
+# The security mirrors may have already removed the packages from their indexes.
+RUN . /etc/os-release && printf 'deb http://deb.debian.org/debian %s main\n' "$VERSION_CODENAME" > /etc/apt/sources.list \
+    && rm -f /etc/apt/sources.list.d/debian.sources \
+    && apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev pkg-config libglib2.0-dev \
+    && rm -rf /var/lib/apt/lists/*
+COPY bench/regression/glib-spawn.c /tmp/glib-spawn.c
+RUN gcc -g -O0 -fno-omit-frame-pointer /tmp/glib-spawn.c -o /usr/local/bin/glib-spawn $(pkg-config --cflags --libs glib-2.0) \
+    && dpkg-query -W libc6 libglib2.0-0 > /glib-versions.txt

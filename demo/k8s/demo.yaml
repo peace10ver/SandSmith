@@ -1,0 +1,81 @@
+# Two copies of the same nginx: one under SandSmith (container layer as a
+# Localhost seccomp profile, runtime layer by `sandsmith run`), one only
+# recorded (RuntimeDefault, no runtime layer). SANDSMITH_TEST_ATTACKS=1 lets
+# `kill -USR2 1` inject the bench's post-compromise syscalls into either.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: sandsmith-demo
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: nginx-sandsmith
+  namespace: sandsmith-demo
+  labels: {app: nginx-sandsmith}
+spec:
+  containers:
+  - name: nginx
+    image: sandsmith-demo-nginx:1.18.0-v0.8.1
+    imagePullPolicy: Never
+    command: ["/sandsmith/sandsmith", "run", "--runtime-profile", "/sandsmith/runtime.json",
+              "--transition-syscall", "accept4", "--",
+              "/opt/nginx/sbin/nginx", "-c", "/bench/nginx.conf", "-g", "daemon off;"]
+    env: [{name: SANDSMITH_TEST_ATTACKS, value: "1"}, {name: SANDSMITH_COLOR, value: "1"}]
+    ports: [{containerPort: 8080}]
+    securityContext:
+      runAsUser: 65534
+      runAsGroup: 65534
+      allowPrivilegeEscalation: false
+      capabilities: {drop: [ALL]}
+      seccompProfile: {type: Localhost, localhostProfile: profiles/sandsmith-nginx.json}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: nginx-unprotected
+  namespace: sandsmith-demo
+  labels: {app: nginx-unprotected}
+spec:
+  containers:
+  - name: nginx
+    image: sandsmith-demo-nginx:1.18.0-v0.8.1
+    imagePullPolicy: Never
+    command: ["/sandsmith/sandsmith", "record", "--transition-syscall", "accept4", "--stack-depth", "0",
+              "--output", "/tmp/trace.json", "--",
+              "/opt/nginx/sbin/nginx", "-c", "/bench/nginx.conf", "-g", "daemon off;"]
+    env: [{name: SANDSMITH_TEST_ATTACKS, value: "1"}, {name: SANDSMITH_COLOR, value: "1"}]
+    ports: [{containerPort: 8080}]
+    securityContext:
+      runAsUser: 65534
+      runAsGroup: 65534
+      allowPrivilegeEscalation: false
+      capabilities: {drop: [ALL]}
+      seccompProfile: {type: RuntimeDefault}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: nginx-sandsmith, namespace: sandsmith-demo}
+spec: {selector: {app: nginx-sandsmith}, ports: [{port: 8080}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: nginx-unprotected, namespace: sandsmith-demo}
+spec: {selector: {app: nginx-unprotected}, ports: [{port: 8080}]}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: client
+  namespace: sandsmith-demo
+spec:
+  containers:
+  - name: curl
+    image: sandsmith-demo-nginx:1.18.0-v0.8.1
+    imagePullPolicy: Never
+    command: ["sh", "-c", "while true; do for s in nginx-sandsmith nginx-unprotected; do echo \"$s HTTP $(curl -s -o /dev/null -w '%{http_code}' --max-time 2 http://$s:8080/)\"; done; sleep 3; done"]
+    securityContext:
+      runAsUser: 65534
+      allowPrivilegeEscalation: false
+      capabilities: {drop: [ALL]}
+      seccompProfile: {type: RuntimeDefault}

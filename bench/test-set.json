@@ -1,0 +1,1020 @@
+{
+  "description": "Verified upstream source/test references and local black-box workload specifications. benchmark_target marks the adapters registered in benchmark.py.",
+  "collected_on": "2026-12-20",
+  "existing_development_targets": [
+    "nginx",
+    "redis",
+    "memcached",
+    "lighttpd",
+    "caddy"
+  ],
+  "targets": [
+    {
+      "id": "postgresql",
+      "group": "validation",
+      "repository": "postgres/postgres",
+      "language": "C",
+      "versions": [
+        {
+          "version": "16.4",
+          "tag": "REL_16_4",
+          "commit": "2caa85f4aae689e6f6721d7363b4c66a2a6417d6",
+          "assets": [
+            {
+              "path": "src/test/regress/sql/transactions.sql",
+              "sha256": "6e3006caae2589d652ceb2959b78fdad51eca6a76323cb552a0e461d57017192",
+              "bytes": 17731,
+              "url": "https://raw.githubusercontent.com/postgres/postgres/2caa85f4aae689e6f6721d7363b4c66a2a6417d6/src/test/regress/sql/transactions.sql"
+            },
+            {
+              "path": "src/test/regress/expected/transactions.out",
+              "sha256": "cf1d29a1ce0dd8b95b422eff98d0ac65d2da35b370456beaaf99b01577a77f22",
+              "bytes": 27583,
+              "url": "https://raw.githubusercontent.com/postgres/postgres/2caa85f4aae689e6f6721d7363b4c66a2a6417d6/src/test/regress/expected/transactions.out"
+            },
+            {
+              "path": "src/bin/pgbench/t/001_pgbench_with_server.pl",
+              "sha256": "1efc7b34f8c84c9ea18246a8bfcf0cf4150824050dec32951d3d0c5f1e354260",
+              "bytes": 41134,
+              "url": "https://raw.githubusercontent.com/postgres/postgres/2caa85f4aae689e6f6721d7363b4c66a2a6417d6/src/bin/pgbench/t/001_pgbench_with_server.pl"
+            }
+          ]
+        },
+        {
+          "version": "16.5",
+          "tag": "REL_16_5",
+          "commit": "8c9d34cdc4d213a57fa8b8a7197f7d6f22fca4c9",
+          "assets": [
+            {
+              "path": "src/test/regress/sql/transactions.sql",
+              "sha256": "6e3006caae2589d652ceb2959b78fdad51eca6a76323cb552a0e461d57017192",
+              "bytes": 17731,
+              "url": "https://raw.githubusercontent.com/postgres/postgres/8c9d34cdc4d213a57fa8b8a7197f7d6f22fca4c9/src/test/regress/sql/transactions.sql"
+            },
+            {
+              "path": "src/test/regress/expected/transactions.out",
+              "sha256": "cf1d29a1ce0dd8b95b422eff98d0ac65d2da35b370456beaaf99b01577a77f22",
+              "bytes": 27583,
+              "url": "https://raw.githubusercontent.com/postgres/postgres/8c9d34cdc4d213a57fa8b8a7197f7d6f22fca4c9/src/test/regress/expected/transactions.out"
+            },
+            {
+              "path": "src/bin/pgbench/t/001_pgbench_with_server.pl",
+              "sha256": "1efc7b34f8c84c9ea18246a8bfcf0cf4150824050dec32951d3d0c5f1e354260",
+              "bytes": 41134,
+              "url": "https://raw.githubusercontent.com/postgres/postgres/8c9d34cdc4d213a57fa8b8a7197f7d6f22fca4c9/src/bin/pgbench/t/001_pgbench_with_server.pl"
+            }
+          ]
+        }
+      ],
+      "documentation": "https://www.postgresql.org/docs/16/pgbench.html",
+      "train": [
+        {
+          "id": "pgbench",
+          "operation": "Initialize pgbench scale=1 before recording; run pgbench -c 4 -j 2 -t 50 against the server.",
+          "oracle": "200 completed transactions, zero errors."
+        }
+      ],
+      "held_out": [
+        {
+          "id": "rollback",
+          "operation": "INSERT in transaction, ROLLBACK, SELECT from fixture table.",
+          "oracle": "Rolled-back row absent."
+        },
+        {
+          "id": "vacuum-checkpoint",
+          "operation": "VACUUM and CHECKPOINT after writing 1000 rows.",
+          "oracle": "SQL succeeds and all rows remain readable."
+        },
+        {
+          "id": "backup",
+          "operation": "pg_dump followed by pg_restore into an empty test database.",
+          "oracle": "Restored row count and checksum match source."
+        }
+      ],
+      "phase_candidate": "Postmaster first accept/accept4; inspect child backend and inherited runtime layer before using.",
+      "setup": "initdb on a writable data dir as non-root before exec postgres -D /data -p 8080 -h 0.0.0.0; use disposable DB and external psql/pgbench.",
+      "estimated_integration_hours": 5,
+      "benchmark_target": "postgres"
+    },
+    {
+      "id": "mariadb",
+      "group": "final",
+      "repository": "MariaDB/server",
+      "language": "C/C++",
+      "versions": [
+        {
+          "version": "10.11.7",
+          "tag": "mariadb-10.11.7",
+          "commit": "87e13722a95af5d9378d990caf48cb6874439347",
+          "assets": [
+            {
+              "path": "mysql-test/main/partition.test",
+              "sha256": "7e189998cbfd5b335cd2c5454d25adad29d0e5a0055811350af4cda9c38d461d",
+              "bytes": 88870,
+              "url": "https://raw.githubusercontent.com/MariaDB/server/87e13722a95af5d9378d990caf48cb6874439347/mysql-test/main/partition.test"
+            },
+            {
+              "path": "mysql-test/main/partition.result",
+              "sha256": "e56d420ae1c9e7fd18f2eb939db97ea47a944e43c27ba9fbba108fab841433f3",
+              "bytes": 90729,
+              "url": "https://raw.githubusercontent.com/MariaDB/server/87e13722a95af5d9378d990caf48cb6874439347/mysql-test/main/partition.result"
+            }
+          ]
+        },
+        {
+          "version": "10.11.8",
+          "tag": "mariadb-10.11.8",
+          "commit": "3a069644682e336e445039e48baae9693f9a08ee",
+          "assets": [
+            {
+              "path": "mysql-test/main/partition.test",
+              "sha256": "7e189998cbfd5b335cd2c5454d25adad29d0e5a0055811350af4cda9c38d461d",
+              "bytes": 88870,
+              "url": "https://raw.githubusercontent.com/MariaDB/server/3a069644682e336e445039e48baae9693f9a08ee/mysql-test/main/partition.test"
+            },
+            {
+              "path": "mysql-test/main/partition.result",
+              "sha256": "1dc1e663f9ea78f81708376806a8b04e3c9d6809604656b7fd5687ef0037d7c1",
+              "bytes": 90666,
+              "url": "https://raw.githubusercontent.com/MariaDB/server/3a069644682e336e445039e48baae9693f9a08ee/mysql-test/main/partition.result"
+            }
+          ]
+        }
+      ],
+      "documentation": "https://mariadb.org/get-involved/getting-started-for-developers/writing-good-test-cases-mariadb-server/",
+      "train": [
+        {
+          "id": "point-queries",
+          "operation": "Create fixture table before recording; 4 clients each repeat 50 INSERT/SELECT/UPDATE operations on disjoint keys.",
+          "oracle": "All expected rows/values correct and no client errors."
+        }
+      ],
+      "held_out": [
+        {
+          "id": "partition",
+          "operation": "Create RANGE-partitioned table; insert boundary values; ALTER TABLE ADD PARTITION; query counts.",
+          "oracle": "Queries and partition row counts match."
+        },
+        {
+          "id": "transaction-rollback",
+          "operation": "Run BEGIN/INSERT/ROLLBACK against InnoDB.",
+          "oracle": "No persistent rolled-back row."
+        },
+        {
+          "id": "rotate-log",
+          "operation": "Write fixture rows; FLUSH LOGS with binlog enabled.",
+          "oracle": "A new binlog is created and data remains readable."
+        }
+      ],
+      "phase_candidate": "First client accept/accept4 in mariadbd; verify thread-pool workers after transition.",
+      "setup": "Initialize data using mariadb-install-db, run mariadbd with port 8080, dedicated writable data/socket/log dirs and fixture credentials.",
+      "estimated_integration_hours": 6
+    },
+    {
+      "id": "haproxy",
+      "group": "validation",
+      "repository": "haproxy/haproxy",
+      "language": "C",
+      "versions": [
+        {
+          "version": "2.9.0",
+          "tag": "v2.9.0",
+          "commit": "fddb8c13b6811b3b34eba0ad58d1f5fd5a3c7f60",
+          "assets": [
+            {
+              "path": "reg-tests/README",
+              "sha256": "232fe12a8993ec52dfa973b5afbe85a892f9e6d04ae146493aba4a1e10cb699a",
+              "bytes": 2826,
+              "url": "https://raw.githubusercontent.com/haproxy/haproxy/fddb8c13b6811b3b34eba0ad58d1f5fd5a3c7f60/reg-tests/README"
+            },
+            {
+              "path": "reg-tests/http-messaging/h1_to_h1.vtc",
+              "sha256": "95c52288cbbec45ee44adf99c653a7afa3786b1404f4540ff24009c77aae8ffe",
+              "bytes": 6466,
+              "url": "https://raw.githubusercontent.com/haproxy/haproxy/fddb8c13b6811b3b34eba0ad58d1f5fd5a3c7f60/reg-tests/http-messaging/h1_to_h1.vtc"
+            },
+            {
+              "path": "reg-tests/seamless-reload/abns_socket.vtc",
+              "sha256": "0c3b91d2c2bb229df35ebba424430cef167fc2f242a38b4cdef27fa31fbbf4d5",
+              "bytes": 1828,
+              "url": "https://raw.githubusercontent.com/haproxy/haproxy/fddb8c13b6811b3b34eba0ad58d1f5fd5a3c7f60/reg-tests/seamless-reload/abns_socket.vtc"
+            }
+          ]
+        },
+        {
+          "version": "3.0.0",
+          "tag": "v3.0.0",
+          "commit": "5590ada4731a1f75004675680b4bdca61fa4c507",
+          "assets": [
+            {
+              "path": "reg-tests/README",
+              "sha256": "232fe12a8993ec52dfa973b5afbe85a892f9e6d04ae146493aba4a1e10cb699a",
+              "bytes": 2826,
+              "url": "https://raw.githubusercontent.com/haproxy/haproxy/5590ada4731a1f75004675680b4bdca61fa4c507/reg-tests/README"
+            },
+            {
+              "path": "reg-tests/http-messaging/h1_to_h1.vtc",
+              "sha256": "95c52288cbbec45ee44adf99c653a7afa3786b1404f4540ff24009c77aae8ffe",
+              "bytes": 6466,
+              "url": "https://raw.githubusercontent.com/haproxy/haproxy/5590ada4731a1f75004675680b4bdca61fa4c507/reg-tests/http-messaging/h1_to_h1.vtc"
+            },
+            {
+              "path": "reg-tests/seamless-reload/abns_socket.vtc",
+              "sha256": "0c3b91d2c2bb229df35ebba424430cef167fc2f242a38b4cdef27fa31fbbf4d5",
+              "bytes": 1828,
+              "url": "https://raw.githubusercontent.com/haproxy/haproxy/5590ada4731a1f75004675680b4bdca61fa4c507/reg-tests/seamless-reload/abns_socket.vtc"
+            }
+          ]
+        }
+      ],
+      "documentation": "https://github.com/haproxy/haproxy/blob/fddb8c13b6811b3b34eba0ad58d1f5fd5a3c7f60/doc/regression-testing.txt",
+      "train": [
+        {
+          "id": "proxy-get",
+          "operation": "50 GETs to a deterministic fixture origin through HTTP frontend.",
+          "oracle": "HTTP 200 and fixture body match."
+        }
+      ],
+      "held_out": [
+        {
+          "id": "keepalive",
+          "operation": "4 concurrent clients, 20 requests per persistent connection.",
+          "oracle": "All bodies correct, no errors."
+        },
+        {
+          "id": "backend-failover",
+          "operation": "Stop origin A, wait for health-check removal, request origin B.",
+          "oracle": "Healthy backend serves expected response."
+        },
+        {
+          "id": "reload",
+          "operation": "Replace configuration using graceful reload on dedicated master/worker setup, keep client traffic flowing.",
+          "oracle": "No failed requests and new config observed."
+        }
+      ],
+      "phase_candidate": "First frontend accept; backend connect can follow phase switch. Check master/worker distinction.",
+      "setup": "Run haproxy -db -f /bench/haproxy.cfg on port 8080 with two local fixture origins and a configured health check; use master-worker mode specifically for reload.",
+      "estimated_integration_hours": 4,
+      "benchmark_target": "haproxy"
+    },
+    {
+      "id": "nats",
+      "group": "validation",
+      "repository": "nats-io/nats-server",
+      "language": "Go",
+      "versions": [
+        {
+          "version": "2.10.17",
+          "tag": "v2.10.17",
+          "commit": "b91de0356018b56dc423f9598f3d5b2ce4c53ac9",
+          "assets": [
+            {
+              "path": "server/jetstream_test.go",
+              "sha256": "32fc5947edf4517ab21b8d9525fe7dadd4c70581761515303df94431ffab432d",
+              "bytes": 635242,
+              "url": "https://raw.githubusercontent.com/nats-io/nats-server/b91de0356018b56dc423f9598f3d5b2ce4c53ac9/server/jetstream_test.go"
+            }
+          ]
+        },
+        {
+          "version": "2.10.18",
+          "tag": "v2.10.18",
+          "commit": "57d23acf2737d692c24116476e12111c6499d96b",
+          "assets": [
+            {
+              "path": "server/jetstream_test.go",
+              "sha256": "6fe457b7908ad224037cb882ea77af4417a9efa5ef0eb74ddd61b65cd9cb7dd8",
+              "bytes": 636227,
+              "url": "https://raw.githubusercontent.com/nats-io/nats-server/57d23acf2737d692c24116476e12111c6499d96b/server/jetstream_test.go"
+            }
+          ]
+        }
+      ],
+      "documentation": "https://docs.nats.io/concepts/jetstream",
+      "train": [
+        {
+          "id": "core-pubsub",
+          "operation": "Subscribe before publishing 200 numbered messages on train subject.",
+          "oracle": "All 200 exact messages received."
+        }
+      ],
+      "held_out": [
+        {
+          "id": "request-reply",
+          "operation": "Issue 50 request/reply messages to a fixture responder.",
+          "oracle": "Each response matches request ID."
+        },
+        {
+          "id": "persisted-stream",
+          "operation": "Use JetStream with file storage, publish numbered messages, disconnect and resume durable consumer.",
+          "oracle": "Messages replayed and acknowledged."
+        },
+        {
+          "id": "max-payload",
+          "operation": "Send 128 KiB deterministic payload and verify receiver digest.",
+          "oracle": "Exact length and SHA256 match."
+        }
+      ],
+      "phase_candidate": "Go TCP accept4 candidate; ensure JetStream background tasks actually inherit runtime filter.",
+      "setup": "Run nats-server -a 0.0.0.0 -p 8080 -js -sd /data with writable /data; client runs on host.",
+      "estimated_integration_hours": 3,
+      "benchmark_target": "nats"
+    },
+    {
+      "id": "mosquitto",
+      "group": "validation",
+      "repository": "eclipse-mosquitto/mosquitto",
+      "language": "C",
+      "versions": [
+        {
+          "version": "2.0.18",
+          "tag": "v2.0.18",
+          "commit": "3923526c6b4c048bbecad2506c4c9963bc46cd36",
+          "assets": [
+            {
+              "path": "test/broker/03-publish-qos1.py",
+              "sha256": "402b2d4b1193770f579b42e15fc3e7958adf30887bf8662061ce1e868b38d353",
+              "bytes": 1388,
+              "url": "https://raw.githubusercontent.com/eclipse-mosquitto/mosquitto/3923526c6b4c048bbecad2506c4c9963bc46cd36/test/broker/03-publish-qos1.py"
+            },
+            {
+              "path": "test/broker/04-retain-check-source-persist.py",
+              "sha256": "a7d36d688df265cc4321f7e62954e14e4976ae293fa8cc8df5764fb5f986eaae",
+              "bytes": 3817,
+              "url": "https://raw.githubusercontent.com/eclipse-mosquitto/mosquitto/3923526c6b4c048bbecad2506c4c9963bc46cd36/test/broker/04-retain-check-source-persist.py"
+            }
+          ]
+        },
+        {
+          "version": "2.0.20",
+          "tag": "v2.0.20",
+          "commit": "a196c2b244f248072a6b3ac8fb3f00ce0ff63dea",
+          "assets": [
+            {
+              "path": "test/broker/03-publish-qos1.py",
+              "sha256": "402b2d4b1193770f579b42e15fc3e7958adf30887bf8662061ce1e868b38d353",
+              "bytes": 1388,
+              "url": "https://raw.githubusercontent.com/eclipse-mosquitto/mosquitto/a196c2b244f248072a6b3ac8fb3f00ce0ff63dea/test/broker/03-publish-qos1.py"
+            },
+            {
+              "path": "test/broker/04-retain-check-source-persist.py",
+              "sha256": "a7d36d688df265cc4321f7e62954e14e4976ae293fa8cc8df5764fb5f986eaae",
+              "bytes": 3817,
+              "url": "https://raw.githubusercontent.com/eclipse-mosquitto/mosquitto/a196c2b244f248072a6b3ac8fb3f00ce0ff63dea/test/broker/04-retain-check-source-persist.py"
+            }
+          ]
+        }
+      ],
+      "documentation": "https://mosquitto.org/man/mosquitto-7.html",
+      "train": [
+        {
+          "id": "qos0",
+          "operation": "Subscribe then publish 50 numbered messages to a local topic at QoS 0.",
+          "oracle": "Received message sequence and payload match."
+        }
+      ],
+      "held_out": [
+        {
+          "id": "qos1",
+          "operation": "Publish 50 messages with QoS 1 and check subscriber and PUBACK.",
+          "oracle": "All expected IDs delivered."
+        },
+        {
+          "id": "retained",
+          "operation": "Publish retained payload, connect new subscriber, clear retention.",
+          "oracle": "New subscriber receives exact retained value, then no retained value after clearing."
+        },
+        {
+          "id": "session",
+          "operation": "Disconnect persistent subscriber, publish QoS1 while offline, reconnect.",
+          "oracle": "Expected queued message delivered."
+        }
+      ],
+      "phase_candidate": "First listener accept/accept4 candidate; check ready probe does not change phase differently across methods.",
+      "setup": "mosquitto -c /bench/mosquitto.conf with listener 8080, local anonymous clients and persistence in writable /data; no public broker.",
+      "estimated_integration_hours": 3,
+      "benchmark_target": "mosquitto"
+    },
+    {
+      "id": "etcd",
+      "group": "validation",
+      "repository": "etcd-io/etcd",
+      "language": "Go",
+      "versions": [
+        {
+          "version": "3.5.14",
+          "tag": "v3.5.14",
+          "commit": "bf51a53a7e0452a7e44783c24ec048e6981dd2d7",
+          "assets": [
+            {
+              "path": "tests/integration/clientv3/kv_test.go",
+              "sha256": "093cb9ed24e4f22304beb1818e963fe5ef59f4169e9adeef66c83f74f6b2da17",
+              "bytes": 32941,
+              "url": "https://raw.githubusercontent.com/etcd-io/etcd/bf51a53a7e0452a7e44783c24ec048e6981dd2d7/tests/integration/clientv3/kv_test.go"
+            },
+            {
+              "path": "tools/benchmark/cmd/put.go",
+              "sha256": "76678287a4fd26ff44cb9a60dd1b6dc45aab8316d089f7c07bf8e8d2abfed9c8",
+              "bytes": 4979,
+              "url": "https://raw.githubusercontent.com/etcd-io/etcd/bf51a53a7e0452a7e44783c24ec048e6981dd2d7/tools/benchmark/cmd/put.go"
+            }
+          ]
+        },
+        {
+          "version": "3.5.15",
+          "tag": "v3.5.15",
+          "commit": "9a5533382d84999e4e79642e1ec0f8bfa9b70ba8",
+          "assets": [
+            {
+              "path": "tests/integration/clientv3/kv_test.go",
+              "sha256": "093cb9ed24e4f22304beb1818e963fe5ef59f4169e9adeef66c83f74f6b2da17",
+              "bytes": 32941,
+              "url": "https://raw.githubusercontent.com/etcd-io/etcd/9a5533382d84999e4e79642e1ec0f8bfa9b70ba8/tests/integration/clientv3/kv_test.go"
+            },
+            {
+              "path": "tools/benchmark/cmd/put.go",
+              "sha256": "76678287a4fd26ff44cb9a60dd1b6dc45aab8316d089f7c07bf8e8d2abfed9c8",
+              "bytes": 4979,
+              "url": "https://raw.githubusercontent.com/etcd-io/etcd/9a5533382d84999e4e79642e1ec0f8bfa9b70ba8/tools/benchmark/cmd/put.go"
+            }
+          ]
+        }
+      ],
+      "documentation": "https://etcd.io/docs/v3.5/op-guide/performance/",
+      "train": [
+        {
+          "id": "kv",
+          "operation": "With etcdctl or gRPC client, 50 PUT and GET pairs on /train prefix.",
+          "oracle": "Each GET returns exact value."
+        }
+      ],
+      "held_out": [
+        {
+          "id": "watch-txn",
+          "operation": "Start watcher, execute matching compare-and-swap transaction.",
+          "oracle": "Expected revision and watch event received."
+        },
+        {
+          "id": "lease",
+          "operation": "Create 2-second lease, attach key, wait expiry with bounded timeout.",
+          "oracle": "Key removed."
+        },
+        {
+          "id": "snapshot-compact",
+          "operation": "Create snapshot, compact revisions and defrag disposable node.",
+          "oracle": "Snapshot status valid; latest keys remain readable."
+        }
+      ],
+      "phase_candidate": "Go accept4 candidate; peer listener may trigger early, so check phase at first successful client health response.",
+      "setup": "Single-node etcd with --listen-client-urls=http://0.0.0.0:8080, matching advertise URL, writable data-dir and isolated peer port.",
+      "estimated_integration_hours": 4,
+      "benchmark_target": "etcd"
+    },
+    {
+      "id": "rabbitmq",
+      "group": "final",
+      "repository": "rabbitmq/rabbitmq-server",
+      "language": "Erlang/BEAM",
+      "versions": [
+        {
+          "version": "3.13.6",
+          "tag": "v3.13.6",
+          "commit": "ba0c0dc8b8d236e5156225653ecd0bc018381a39",
+          "assets": [
+            {
+              "path": "deps/rabbit/test/priority_queue_SUITE.erl",
+              "sha256": "68db37c3c386a89692fedd87b1e72e7374442ffd35c3933c66f329b5a010a382",
+              "bytes": 24192,
+              "url": "https://raw.githubusercontent.com/rabbitmq/rabbitmq-server/ba0c0dc8b8d236e5156225653ecd0bc018381a39/deps/rabbit/test/priority_queue_SUITE.erl"
+            },
+            {
+              "path": "deps/rabbit/test/quorum_queue_SUITE.erl",
+              "sha256": "128963e700a6b1470fdbf6914c77b24deaf0ccdec7c4a288667146eb81ce5b05",
+              "bytes": 167567,
+              "url": "https://raw.githubusercontent.com/rabbitmq/rabbitmq-server/ba0c0dc8b8d236e5156225653ecd0bc018381a39/deps/rabbit/test/quorum_queue_SUITE.erl"
+            }
+          ]
+        },
+        {
+          "version": "3.13.7",
+          "tag": "v3.13.7",
+          "commit": "52b38439e5175ba6dc4c722c88fa43860638f559",
+          "assets": [
+            {
+              "path": "deps/rabbit/test/priority_queue_SUITE.erl",
+              "sha256": "68db37c3c386a89692fedd87b1e72e7374442ffd35c3933c66f329b5a010a382",
+              "bytes": 24192,
+              "url": "https://raw.githubusercontent.com/rabbitmq/rabbitmq-server/52b38439e5175ba6dc4c722c88fa43860638f559/deps/rabbit/test/priority_queue_SUITE.erl"
+            },
+            {
+              "path": "deps/rabbit/test/quorum_queue_SUITE.erl",
+              "sha256": "128963e700a6b1470fdbf6914c77b24deaf0ccdec7c4a288667146eb81ce5b05",
+              "bytes": 167567,
+              "url": "https://raw.githubusercontent.com/rabbitmq/rabbitmq-server/52b38439e5175ba6dc4c722c88fa43860638f559/deps/rabbit/test/quorum_queue_SUITE.erl"
+            }
+          ]
+        }
+      ],
+      "documentation": "https://perftest.rabbitmq.com/",
+      "train": [
+        {
+          "id": "publish-consume",
+          "operation": "With AMQP client, publish 200 messages and consume with acknowledgements on a classic queue.",
+          "oracle": "200 expected IDs consumed and queue depth zero."
+        }
+      ],
+      "held_out": [
+        {
+          "id": "publisher-confirm",
+          "operation": "Publish with confirmations to durable queue.",
+          "oracle": "Every publish confirmed and consumed."
+        },
+        {
+          "id": "ttl-dlx",
+          "operation": "Publish expired message to queue with TTL and dead-letter exchange.",
+          "oracle": "Message appears in dead-letter queue."
+        },
+        {
+          "id": "priority",
+          "operation": "Enqueue low then high priority messages on a priority queue before consuming.",
+          "oracle": "Higher priority message observed first."
+        }
+      ],
+      "phase_candidate": "BEAM has earlier Erlang distribution/control accepts; identify AMQP listener accept or wait for stable observed readiness before phase selection.",
+      "setup": "Fixed compatible Erlang/OTP version, foreground rabbitmq-server, AMQP listener 8080 and isolated writable state; dedicated local credentials; no management plugin required.",
+      "estimated_integration_hours": 8
+    },
+    {
+      "id": "apache",
+      "group": "validation",
+      "repository": "apache/httpd",
+      "language": "C",
+      "versions": [
+        {
+          "version": "2.4.61",
+          "tag": "2.4.61",
+          "commit": "9ecba8771d372254ea1c74130b0037f52112a7e1",
+          "assets": [
+            {
+              "path": "support/ab.c",
+              "sha256": "cb8c9c35b40adb92fdde70676d59264c2ebd3b29ac2970bd11acc78e6df2eb68",
+              "bytes": 94699,
+              "url": "https://raw.githubusercontent.com/apache/httpd/9ecba8771d372254ea1c74130b0037f52112a7e1/support/ab.c"
+            },
+            {
+              "path": "test/README",
+              "sha256": "112ed458130a043fb337e47a3c58e8fd83c1344cacdb6162833b0160971a9ca7",
+              "bytes": 173,
+              "url": "https://raw.githubusercontent.com/apache/httpd/9ecba8771d372254ea1c74130b0037f52112a7e1/test/README"
+            }
+          ]
+        },
+        {
+          "version": "2.4.62",
+          "tag": "2.4.62",
+          "commit": "f4c1e18ead5d642698034b831121cbb82b55f60e",
+          "assets": [
+            {
+              "path": "support/ab.c",
+              "sha256": "cb8c9c35b40adb92fdde70676d59264c2ebd3b29ac2970bd11acc78e6df2eb68",
+              "bytes": 94699,
+              "url": "https://raw.githubusercontent.com/apache/httpd/f4c1e18ead5d642698034b831121cbb82b55f60e/support/ab.c"
+            },
+            {
+              "path": "test/README",
+              "sha256": "112ed458130a043fb337e47a3c58e8fd83c1344cacdb6162833b0160971a9ca7",
+              "bytes": 173,
+              "url": "https://raw.githubusercontent.com/apache/httpd/f4c1e18ead5d642698034b831121cbb82b55f60e/test/README"
+            }
+          ]
+        }
+      ],
+      "documentation": "https://httpd.apache.org/docs/2.4/programs/ab.html",
+      "train": [
+        {
+          "id": "ab-get",
+          "operation": "ab -n 200 -c 4 http://HOST:PORT/train.html on a static file.",
+          "oracle": "Zero failed requests, expected body checked separately."
+        }
+      ],
+      "held_out": [
+        {
+          "id": "range",
+          "operation": "GET Range 10-99 against deterministic 1 MiB file.",
+          "oracle": "HTTP 206 and exact 90 bytes."
+        },
+        {
+          "id": "keepalive",
+          "operation": "20 requests per persistent connection, HEAD and missing file.",
+          "oracle": "Correct bodies/status, no errors."
+        },
+        {
+          "id": "graceful-reload",
+          "operation": "Graceful reload while requesting fixture page.",
+          "oracle": "Requests succeed and new header/config observed."
+        }
+      ],
+      "phase_candidate": "MPM worker/event first accept/accept4; verify parent and worker inheritance separately.",
+      "setup": "Run httpd -DFOREGROUND -f /bench/httpd.conf as non-root on 8080, writable logs/pid and fixed MPM event.",
+      "estimated_integration_hours": 4,
+      "benchmark_target": "apache"
+    },
+    {
+      "id": "prometheus",
+      "group": "final",
+      "repository": "prometheus/prometheus",
+      "language": "Go",
+      "versions": [
+        {
+          "version": "2.53.1",
+          "tag": "v2.53.1",
+          "commit": "14cfec3f6048b735e08c1e9c64c8d4211d32bab4",
+          "assets": [
+            {
+              "path": "web/api/v1/api_test.go",
+              "sha256": "f5bd1bd5bc459b6a2a26db0c043687bc7e478c7d4bfaf1e72b33163c454d4a41",
+              "bytes": 104132,
+              "url": "https://raw.githubusercontent.com/prometheus/prometheus/14cfec3f6048b735e08c1e9c64c8d4211d32bab4/web/api/v1/api_test.go"
+            },
+            {
+              "path": "tsdb/db_test.go",
+              "sha256": "6c92bd17326a07982246fe140a927a16ae480410dc4322af121dd0d3991ade6b",
+              "bytes": 228447,
+              "url": "https://raw.githubusercontent.com/prometheus/prometheus/14cfec3f6048b735e08c1e9c64c8d4211d32bab4/tsdb/db_test.go"
+            }
+          ]
+        },
+        {
+          "version": "2.53.2",
+          "tag": "v2.53.2",
+          "commit": "6e971a7dc905696d4bc4ffa150bf282fcfac5fa9",
+          "assets": [
+            {
+              "path": "web/api/v1/api_test.go",
+              "sha256": "f5bd1bd5bc459b6a2a26db0c043687bc7e478c7d4bfaf1e72b33163c454d4a41",
+              "bytes": 104132,
+              "url": "https://raw.githubusercontent.com/prometheus/prometheus/6e971a7dc905696d4bc4ffa150bf282fcfac5fa9/web/api/v1/api_test.go"
+            },
+            {
+              "path": "tsdb/db_test.go",
+              "sha256": "6c92bd17326a07982246fe140a927a16ae480410dc4322af121dd0d3991ade6b",
+              "bytes": 228447,
+              "url": "https://raw.githubusercontent.com/prometheus/prometheus/6e971a7dc905696d4bc4ffa150bf282fcfac5fa9/tsdb/db_test.go"
+            }
+          ]
+        }
+      ],
+      "documentation": "https://prometheus.io/docs/prometheus/latest/querying/api/",
+      "train": [
+        {
+          "id": "scrape-query",
+          "operation": "Scrape a fixture emitter each second and query exact gauge value via /api/v1/query.",
+          "oracle": "Success status and expected labelled numeric sample."
+        }
+      ],
+      "held_out": [
+        {
+          "id": "range-query",
+          "operation": "Collect counter samples then query_range over fixed timestamps.",
+          "oracle": "Expected series labels and sample count."
+        },
+        {
+          "id": "reload",
+          "operation": "Switch fixture target through POST /-/reload on isolated instance.",
+          "oracle": "New target scraped and expected value observed."
+        },
+        {
+          "id": "snapshot",
+          "operation": "Enable admin API locally; snapshot TSDB containing known series.",
+          "oracle": "Successful response and snapshot file exists."
+        }
+      ],
+      "phase_candidate": "Go accept4 candidate; background scrape connects before or after phase switch. Record readiness and runtime samples.",
+      "setup": "Run prometheus with --web.listen-address=0.0.0.0:8080, config fixture exporter, writable TSDB, lifecycle and admin API enabled only on local test instance.",
+      "estimated_integration_hours": 4
+    },
+    {
+      "id": "jetty",
+      "group": "final",
+      "repository": "jetty/jetty.project",
+      "language": "Java/HotSpot",
+      "versions": [
+        {
+          "version": "12.0.11",
+          "tag": "jetty-12.0.11",
+          "commit": "9f90cedce372142f30c744a16a38d2c6bf634ab6",
+          "assets": [
+            {
+              "path": "jetty-core/jetty-server/src/test/java/org/eclipse/jetty/server/ServerTest.java",
+              "sha256": "fea6e7ce162be7eaa234bc28f1481072bf6212726fb69432ad6e856be2199ee4",
+              "bytes": 9294,
+              "url": "https://raw.githubusercontent.com/jetty/jetty.project/9f90cedce372142f30c744a16a38d2c6bf634ab6/jetty-core/jetty-server/src/test/java/org/eclipse/jetty/server/ServerTest.java"
+            }
+          ]
+        },
+        {
+          "version": "12.0.12",
+          "tag": "jetty-12.0.12",
+          "commit": "cc6f1b74db755fed228b50701ad967aeaa68e83f",
+          "assets": [
+            {
+              "path": "jetty-core/jetty-server/src/test/java/org/eclipse/jetty/server/ServerTest.java",
+              "sha256": "fea6e7ce162be7eaa234bc28f1481072bf6212726fb69432ad6e856be2199ee4",
+              "bytes": 9294,
+              "url": "https://raw.githubusercontent.com/jetty/jetty.project/cc6f1b74db755fed228b50701ad967aeaa68e83f/jetty-core/jetty-server/src/test/java/org/eclipse/jetty/server/ServerTest.java"
+            }
+          ]
+        }
+      ],
+      "documentation": "https://jetty.org/docs/jetty/12/index.html",
+      "train": [
+        {
+          "id": "http-get",
+          "operation": "50 GETs to fixed servlet response on Jetty.",
+          "oracle": "Status and body correct."
+        }
+      ],
+      "held_out": [
+        {
+          "id": "upload",
+          "operation": "POST deterministic 128 KiB payload to servlet echo digest.",
+          "oracle": "Returned digest matches."
+        },
+        {
+          "id": "concurrent",
+          "operation": "16 concurrent connections issuing 20 requests each.",
+          "oracle": "All response IDs correct."
+        },
+        {
+          "id": "jit-warmup",
+          "operation": "Send 20k requests to same computation servlet after initial train; assert correctness and process liveness.",
+          "oracle": "All results correct; record HotSpot compilation behavior and prohibited memory calls."
+        }
+      ],
+      "phase_candidate": "Java listener accept candidate; if HotSpot uses an alternative path, validate symbol or time boundary outside existing runner.",
+      "setup": "Freeze JDK 17 build, use same embedded Java fixture with Jetty dependency changed only, run java -jar fixture.jar on 8080.",
+      "estimated_integration_hours": 6
+    },
+    {
+      "id": "gunicorn",
+      "group": "validation",
+      "repository": "benoitc/gunicorn",
+      "language": "Python/CPython",
+      "versions": [
+        {
+          "version": "22.0.0",
+          "tag": "22.0.0",
+          "commit": "f63d59e4d73a8ee28748d2c700fb81c8780bc419",
+          "assets": [
+            {
+              "path": "tests/test_arbiter.py",
+              "sha256": "249c4a72511a6226bfe3482829d18c9247e4a78e0b7a208adf64b851b7dc5a30",
+              "bytes": 6110,
+              "url": "https://raw.githubusercontent.com/benoitc/gunicorn/f63d59e4d73a8ee28748d2c700fb81c8780bc419/tests/test_arbiter.py"
+            },
+            {
+              "path": "tests/test_http.py",
+              "sha256": "c99fdb1c7c498d4cef3e3e968afe69f6cb2615986d9b6eaceb77cdd00b3eb5c0",
+              "bytes": 7234,
+              "url": "https://raw.githubusercontent.com/benoitc/gunicorn/f63d59e4d73a8ee28748d2c700fb81c8780bc419/tests/test_http.py"
+            }
+          ]
+        },
+        {
+          "version": "23.0.0",
+          "tag": "23.0.0",
+          "commit": "411986d6191114dd1d1bbb9c72c948dbf0ef0425",
+          "assets": [
+            {
+              "path": "tests/test_arbiter.py",
+              "sha256": "aafae248c7d8d7c13175e9d4280ca90701218979ec336e5d09944e362f98a907",
+              "bytes": 6088,
+              "url": "https://raw.githubusercontent.com/benoitc/gunicorn/411986d6191114dd1d1bbb9c72c948dbf0ef0425/tests/test_arbiter.py"
+            },
+            {
+              "path": "tests/test_http.py",
+              "sha256": "e0c0ac173ad71210f3d8da7a8d15f72dceb7fae460541a782684f96761331724",
+              "bytes": 7420,
+              "url": "https://raw.githubusercontent.com/benoitc/gunicorn/411986d6191114dd1d1bbb9c72c948dbf0ef0425/tests/test_http.py"
+            }
+          ]
+        }
+      ],
+      "documentation": "https://docs.gunicorn.org/en/23.0.0/settings.html",
+      "train": [
+        {
+          "id": "wsgi-get",
+          "operation": "Run two sync workers; GET fixed WSGI route 100 times.",
+          "oracle": "HTTP 200 and exact body."
+        }
+      ],
+      "held_out": [
+        {
+          "id": "post-body",
+          "operation": "POST 128 KiB to WSGI digest endpoint.",
+          "oracle": "Returned checksum matches."
+        },
+        {
+          "id": "worker-recycle",
+          "operation": "Set max_requests=100 before recording, trigger recycle after train.",
+          "oracle": "PID changes and requests continue successfully."
+        },
+        {
+          "id": "hup",
+          "operation": "Send HUP to gunicorn master while issuing requests.",
+          "oracle": "Replacement workers serve all requests."
+        }
+      ],
+      "phase_candidate": "Worker first accept; master forks/reloads independently. Validate process-role filter state.",
+      "setup": "Fixed CPython 3.11 build, minimal WSGI app with GET and digest routes; gunicorn --bind 0.0.0.0:8080 --workers 2 app:application.",
+      "estimated_integration_hours": 3,
+      "benchmark_target": "gunicorn"
+    },
+    {
+      "id": "fastify",
+      "group": "final",
+      "repository": "fastify/fastify",
+      "language": "JavaScript/Node.js/V8",
+      "versions": [
+        {
+          "version": "4.28.0",
+          "tag": "v4.28.0",
+          "commit": "4212551b3b34ca9554e4168a6a395e0d0fdd2c5f",
+          "assets": [
+            {
+              "path": "test/close-pipelining.test.js",
+              "sha256": "47f2f2aae09f0361a0ab6b645d6393e6bdd6461b1ce9282b2a99281ffbc6143d",
+              "bytes": 3248,
+              "url": "https://raw.githubusercontent.com/fastify/fastify/4212551b3b34ca9554e4168a6a395e0d0fdd2c5f/test/close-pipelining.test.js"
+            },
+            {
+              "path": "test/stream.1.test.js",
+              "sha256": "8fa8d0c6b04fe6e44b55e2b3d8e5f4b1353ad2921fdf7c641f0261c4afe3776c",
+              "bytes": 2799,
+              "url": "https://raw.githubusercontent.com/fastify/fastify/4212551b3b34ca9554e4168a6a395e0d0fdd2c5f/test/stream.1.test.js"
+            }
+          ]
+        },
+        {
+          "version": "4.28.1",
+          "tag": "v4.28.1",
+          "commit": "94068edf593534d9c1b6b4edf71ecd55ff4b3124",
+          "assets": [
+            {
+              "path": "test/close-pipelining.test.js",
+              "sha256": "47f2f2aae09f0361a0ab6b645d6393e6bdd6461b1ce9282b2a99281ffbc6143d",
+              "bytes": 3248,
+              "url": "https://raw.githubusercontent.com/fastify/fastify/94068edf593534d9c1b6b4edf71ecd55ff4b3124/test/close-pipelining.test.js"
+            },
+            {
+              "path": "test/stream.1.test.js",
+              "sha256": "8fa8d0c6b04fe6e44b55e2b3d8e5f4b1353ad2921fdf7c641f0261c4afe3776c",
+              "bytes": 2799,
+              "url": "https://raw.githubusercontent.com/fastify/fastify/94068edf593534d9c1b6b4edf71ecd55ff4b3124/test/stream.1.test.js"
+            }
+          ]
+        }
+      ],
+      "documentation": "https://fastify.dev/docs/latest/Guides/Testing/",
+      "train": [
+        {
+          "id": "json-get",
+          "operation": "100 real TCP HTTP GETs to fixed JSON handler.",
+          "oracle": "Expected JSON on each response."
+        }
+      ],
+      "held_out": [
+        {
+          "id": "stream",
+          "operation": "GET deterministic 1 MiB file stream from filesystem.",
+          "oracle": "Body length and digest match."
+        },
+        {
+          "id": "pipeline",
+          "operation": "Send 20 pipelined requests with IDs over a single connection.",
+          "oracle": "Response order and content correct."
+        },
+        {
+          "id": "jit",
+          "operation": "20k requests to computation route, then POST schema-validated digest input.",
+          "oracle": "Expected data, process remains alive; monitor JIT diagnostics."
+        }
+      ],
+      "phase_candidate": "Node/libuv first accept4 candidate; confirm actual runtime phase and later V8 executable mapping activity.",
+      "setup": "Freeze Node.js 20 build and dependency lockfile; same fixture starts Fastify listen on 0.0.0.0:8080, real sockets rather than inject.",
+      "estimated_integration_hours": 4
+    },
+    {
+      "id": "envoy",
+      "group": "final",
+      "repository": "envoyproxy/envoy",
+      "language": "C++",
+      "versions": [
+        {
+          "version": "1.31.0",
+          "tag": "v1.31.0",
+          "commit": "7b8baff1758f0a584dcc3cb657b5032000bcb3d7",
+          "assets": [
+            {
+              "path": "test/integration/integration_test.cc",
+              "sha256": "926623c312c0715018c75e4b0b48fd3b5d4267e084367856985ada177dbaf65f",
+              "bytes": 124044,
+              "url": "https://raw.githubusercontent.com/envoyproxy/envoy/7b8baff1758f0a584dcc3cb657b5032000bcb3d7/test/integration/integration_test.cc"
+            },
+            {
+              "path": "test/integration/tcp_proxy_integration_test.cc",
+              "sha256": "102a6cc8cee56b0fc0bd668dbbc3d5e865564080aebf15905eded942ba857add",
+              "bytes": 75061,
+              "url": "https://raw.githubusercontent.com/envoyproxy/envoy/7b8baff1758f0a584dcc3cb657b5032000bcb3d7/test/integration/tcp_proxy_integration_test.cc"
+            }
+          ]
+        },
+        {
+          "version": "1.31.1",
+          "tag": "v1.31.1",
+          "commit": "1f44388cee449c9dae8ae34c0b4f09036bcbf560",
+          "assets": [
+            {
+              "path": "test/integration/integration_test.cc",
+              "sha256": "926623c312c0715018c75e4b0b48fd3b5d4267e084367856985ada177dbaf65f",
+              "bytes": 124044,
+              "url": "https://raw.githubusercontent.com/envoyproxy/envoy/1f44388cee449c9dae8ae34c0b4f09036bcbf560/test/integration/integration_test.cc"
+            },
+            {
+              "path": "test/integration/tcp_proxy_integration_test.cc",
+              "sha256": "102a6cc8cee56b0fc0bd668dbbc3d5e865564080aebf15905eded942ba857add",
+              "bytes": 75061,
+              "url": "https://raw.githubusercontent.com/envoyproxy/envoy/1f44388cee449c9dae8ae34c0b4f09036bcbf560/test/integration/tcp_proxy_integration_test.cc"
+            }
+          ]
+        }
+      ],
+      "documentation": "https://www.envoyproxy.io/docs/envoy/latest/operations/admin",
+      "train": [
+        {
+          "id": "proxy-get",
+          "operation": "50 GETs through static HTTP listener to local deterministic origin.",
+          "oracle": "All expected status and body."
+        }
+      ],
+      "held_out": [
+        {
+          "id": "retry",
+          "operation": "Force first-origin 503 then recover via configured retry.",
+          "oracle": "Successful response and retry counter increments."
+        },
+        {
+          "id": "upstream-keepalive",
+          "operation": "16 concurrent downstream clients request 20 times.",
+          "oracle": "No response loss; correct fixture contents."
+        },
+        {
+          "id": "tls",
+          "operation": "Use configured TLS listener with local test CA and fixed certificates; establish fresh session after transition.",
+          "oracle": "Certificate verified and body correct."
+        }
+      ],
+      "phase_candidate": "First downstream accept/accept4 candidate; admin listener and upstream connection must be distinguished.",
+      "setup": "envoy -c /bench/envoy.yaml with public test listener 8080, separate admin bound locally, two fixture origins and fixed TLS fixture; use pinned binary image initially.",
+      "estimated_integration_hours": 6
+    }
+  ],
+  "reported_regressions": [
+    {
+      "id": "clone3-glibc",
+      "issue": "https://github.com/moby/moby/issues/42680",
+      "reported_syscall": "clone3",
+      "candidate_pair": "glibc 2.33 vs 2.34; freeze exact image digests before recording",
+      "workload": "Compile one pthread_create/join fixture for both versions, check thread result. Apply a policy returning EPERM (old profile behavior) and one returning ENOSYS (fallback).",
+      "oracle": "New-version unconfined succeeds; EPERM blocks pthread creation while ENOSYS permits fallback; diff identifies newly attempted syscall where observed.",
+      "status": "planned"
+    },
+    {
+      "id": "close-range-glib",
+      "issue": "https://github.com/moby/moby/issues/43595",
+      "reported_syscall": "close_range",
+      "candidate_pair": "glibc 2.34+ with GLib 2.70.x vs 2.72.x; freeze exact dependency versions",
+      "workload": "Launch a local helper via GLib spawn API, capture output and exit status. Compare profile denying close_range with EPERM and returning ENOSYS.",
+      "oracle": "Helper result and status correct in unconfined, capture errno and fallback behavior in policy runs.",
+      "status": "planned"
+    },
+    {
+      "id": "fchmodat2-alpine",
+      "issue": "https://github.com/docker-library/official-images/issues/16829",
+      "reported_syscall": "fchmodat2",
+      "candidate_pair": "Alpine 3.19 and 3.20; fixed arch/image digests and same archive fixture",
+      "workload": "Extract tar containing a regular file and symbolic link with deterministic permission metadata; compare older and fixed Docker seccomp profiles where reproducer supports it.",
+      "oracle": "Successful extraction and matching file metadata; record fchmodat2 errno and diff.",
+      "status": "planned"
+    },
+    {
+      "id": "pwritev2-nginx",
+      "issue": "https://github.com/nginx/docker-nginx/issues/1059",
+      "reported_syscall": "pwritev2",
+      "candidate_pair": "nginx 1.31.2-alpine vs 1.31.3-alpine; pin image digests",
+      "workload": "Start nginx with writable isolated pid file and serve static content. Test same old host/profile and unconfined baseline when reproducible.",
+      "oracle": "PID file written and readiness reached; compare pwrite64 and pwritev2 traces, report errno if startup fails.",
+      "status": "planned"
+    }
+  ]
+}

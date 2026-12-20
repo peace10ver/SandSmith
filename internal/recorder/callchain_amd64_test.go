@@ -1,0 +1,29 @@
+//go:build linux && amd64
+
+package recorder
+
+import "testing"
+
+func TestCallPrecedes(t *testing.T) {
+	for _, c := range []struct {
+		code []byte
+		want bool
+	}{
+		{[]byte{0x90, 0x90, 0xe8, 1, 2, 3, 4}, true},              // call rel32
+		{[]byte{0x90, 0x90, 0x90, 0x90, 0x90, 0xff, 0xd0}, true},  // call *%rax
+		{[]byte{0x90, 0x90, 0x90, 0x90, 0x41, 0xff, 0xd3}, true},  // call *%r11
+		{[]byte{0x90, 0x90, 0x90, 0x90, 0xff, 0x50, 0x08}, true},  // call *0x8(%rax)
+		{[]byte{0x90, 0xff, 0x15, 1, 2, 3, 4}, true},              // call *rip+disp32
+		{[]byte{0x90, 0x90, 0x90, 0xff, 0x54, 0x24, 0x08}, true},  // call *0x8(%rsp)
+		{[]byte{0x90, 0x90, 0x90, 0x90, 0x90, 0x5f, 0xc3}, false}, // pop %rdi; ret gadget
+		{[]byte{0x90, 0x90, 0x90, 0x90, 0x90, 0xff, 0xe0}, false}, // jmp *%rax
+		{nil, false},
+	} {
+		if got := callPrecedes(c.code); got != c.want {
+			t.Errorf("callPrecedes(% x) = %v, want %v", c.code, got, c.want)
+		}
+	}
+	if !isSyscallInstruction([]byte{0x0f, 0x05}) || isSyscallInstruction([]byte{0xc3, 0x05}) {
+		t.Fatal("syscall instruction check")
+	}
+}

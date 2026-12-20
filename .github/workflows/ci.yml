@@ -1,0 +1,24 @@
+name: CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Vet
+        run: |
+          go vet ./...
+          GOARCH=arm64 go vet ./...
+      # The recorder tests trace their own child processes (ptrace), install
+      # seccomp filters and Landlock rules; GitHub's Ubuntu runners allow all three.
+      - name: Go tests
+        run: go test ./...
+      - name: Bench unit tests
+        run: python3 -m unittest discover -s bench -p 'test_*.py'

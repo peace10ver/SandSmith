@@ -1,0 +1,10 @@
+{
+  "image": "sandsmith-bench-caddy:2.8.4",
+  "learned_syscalls": 87,
+  "train_requests": 19100,
+  "learning_seconds": 451,
+  "status": "completed",
+  "completion": "complete",
+  "learning_period": "6m",
+  "sync_checksum": "584bd9f29a0538ecac26c4cae8923f5295cef7984796d8bceb905925c45c2af5"
+}

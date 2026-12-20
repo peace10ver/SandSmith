@@ -1,0 +1,10 @@
+{
+  "image": "sandsmith-bench-redis:6.0.20",
+  "learned_syscalls": 82,
+  "train_requests": 19250,
+  "learning_seconds": 452,
+  "status": "completed",
+  "completion": "complete",
+  "learning_period": "6m",
+  "sync_checksum": "f24ba9ca6b0b507162c0214a0cf9f364ce74c5ec07d532688aaa6b0a32a2faa0"
+}

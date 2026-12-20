@@ -1,0 +1,10 @@
+{
+  "image": "sandsmith-bench-lighttpd:1.4.59",
+  "learned_syscalls": 81,
+  "train_requests": 19300,
+  "learning_seconds": 451,
+  "status": "completed",
+  "completion": "complete",
+  "learning_period": "6m",
+  "sync_checksum": "2603e3e7778d9258deaa4b3b8bb6d1f3dc54a4aeb6190af4606933846816e28f"
+}
