@@ -132,6 +132,7 @@ type supervisor struct {
 	root       int
 	rules      []landlockRule // nil: no Landlock path rules
 	execs      []string       // programs the exec lock lets initializing processes run
+	forkFilter []byte         // injected at the transition: forks denied in the kernel (nil: the supervisor judges them)
 	handled    uint64
 
 	mu            sync.Mutex
@@ -250,7 +251,7 @@ func (sv *supervisor) phase(tid, number int) (tgid int, serving, confine bool, e
 		}
 	}
 	if !current.runtime && (number == sv.transition || (sv.after > 0 && time.Since(sv.start) >= sv.after)) {
-		current.runtime, confine = true, sv.rules != nil || sv.needsExecLock()
+		current.runtime, confine = true, sv.rules != nil || sv.forkFilter != nil || sv.needsExecLock()
 		if confine {
 			sv.held[tgid] = []seccompNotif{}
 		}
@@ -272,8 +273,8 @@ func (sv *supervisor) confine(tgid int, start string) {
 	defer sv.confineMu.Unlock()
 	sv.reap.Lock()
 	var err error
-	if sv.rules != nil {
-		err = sv.confineThreads(tgid, sv.rules, sv.handled)
+	if sv.rules != nil || sv.forkFilter != nil {
+		err = sv.confineThreads(tgid, sv.rules, sv.handled, sv.forkFilter)
 	}
 	if err == nil && sv.needsExecLock() && sv.execLocked.CompareAndSwap(false, true) {
 		err = sv.lockExec(tgid) // before this process's held calls are answered
@@ -330,7 +331,7 @@ func (sv *supervisor) lockExec(serving int) error {
 				continue
 			}
 			fresh, done[tgid] = true, true
-			if err := sv.confineThreads(tgid, rules, unix.LANDLOCK_ACCESS_FS_EXECUTE); err != nil && !exiting(tgid) {
+			if err := sv.confineThreads(tgid, rules, unix.LANDLOCK_ACCESS_FS_EXECUTE, nil); err != nil && !exiting(tgid) {
 				return fmt.Errorf("exec lock of %d: %w", tgid, err)
 			}
 		}
@@ -491,7 +492,7 @@ func (sv *supervisor) hold(tgid int, n seccompNotif) bool {
 	return confining
 }
 
-func (sv *supervisor) confineThreads(tgid int, rules []landlockRule, handled uint64) error {
+func (sv *supervisor) confineThreads(tgid int, rules []landlockRule, handled uint64, filter []byte) error {
 	runtime.LockOSThread() // every ptrace request must come from the attaching thread
 	defer runtime.UnlockOSThread()
 	done := map[int]bool{}
@@ -516,7 +517,7 @@ func (sv *supervisor) confineThreads(tgid int, rules []landlockRule, handled uin
 			}
 			if err == nil {
 				sv.injecting.Store(int64(tid))
-				err = installLandlock(tid, info, rules, handled)
+				err = installConfinement(tid, info, rules, handled, filter)
 				sv.injecting.Store(0)
 			}
 			unix.PtraceDetach(tid) //nolint:errcheck
@@ -842,7 +843,14 @@ func Enforce(ctx context.Context, options Options) (*Trace, error) {
 		sv.transition = info.SyscallNames[options.TransitionSyscall]
 		notify = append(notify, sv.transition)
 	}
-	cfg.Filter = RuntimeFilterBytes(numbers, options.SocketFamilies, notify)
+	forkInKernel := true // unless an --allow-from function may fork while serving: the supervisor checks its caller
+	for _, numbers := range sv.allowFrom {
+		forkInKernel = forkInKernel && !numbers[unix.SYS_CLONE]
+	}
+	if forkInKernel {
+		sv.forkFilter = ForkFilterBytes()
+	}
+	cfg.Filter = RuntimeFilterBytes(numbers, options.SocketFamilies, notify, forkInKernel)
 
 	if options.LandlockNet != nil {
 		// Landlock is per thread and inherited by children: restricting this

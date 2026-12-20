@@ -32,7 +32,7 @@ filter 只有兩種結果：直接放行（ALLOW），或交給 launcher（`SECC
 - `clone3` 回 ENOSYS。
 - `ioctl` 只有 cmd（低 32 位元）等於 FIONREAD 時直接放行；ioctl 不在白名單時，其他 cmd 一律 NOTIFY。
 - `mmap`、`mprotect` 帶 PROT_EXEC 不能直接通過（NOTIFY；launcher 對 serving 程序一律拒絕）。
-- `clone` 缺少 CLONE_THREAD 時不能直接通過。
+- `clone` 缺少 CLONE_THREAD（建立新程序）：預設情況下基底 filter 直接放行，初始化中的程序 fork 時就不必等 launcher（等待中收到 signal 會讓 fork 回 EINTR）；程序開始服務時，launcher 在注入 Landlock 的同時注入 fork filter，Z3 證明它對缺少 CLONE_THREAD 的 clone 一律回 EPERM，其他一律交給下層。有 `--allow-from` 函式列出 clone 時（Redis 的 BGSAVE），launcher 要看呼叫鏈，改回「不能直接通過」（`--allow-from-clone`）。
 - `execve`、`execveat` 與切換 syscall 即使在白名單內也一律 NOTIFY：launcher 要看到每個程序跨過切換點，helper 的 exec 也要等 launcher 拿到 listener。
 - runtime profile 限制 socket family 時，family 不在清單內的 `socket` 不能直接通過；這時 socket 從下一項的危險清單移出，改由這條性質檢查。
 - 有 Landlock 路徑規則的 profile，`tools/filter-bpf` 會和 launcher 一樣加入 `recorder.LandlockPathCalls`，驗證的是實際安裝的白名單；路徑本身由 Landlock 判斷，不在 Z3 模型內。

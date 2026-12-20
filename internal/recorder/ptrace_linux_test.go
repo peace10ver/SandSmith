@@ -796,8 +796,11 @@ int main(int argc, char **argv) {         /* data dir, configuration file, secre
 }
 
 // RuntimeTestBase is enough for the fixture's serving phase without any path call.
+// rseq and set_robust_list: a thread may start running only after the
+// transition, and glibc aborts when its rseq registration fails (RuntimeBase
+// has both); restart_syscall: a sleep interrupted by the injection resumes.
 var RuntimeTestBase = []string{"write", "exit", "exit_group", "futex", "nanosleep", "clock_nanosleep",
-	"munmap", "madvise", "rt_sigprocmask", "mmap", "mprotect"}
+	"munmap", "madvise", "rt_sigprocmask", "mmap", "mprotect", "rseq", "set_robust_list", "restart_syscall"}
 
 func TestInjectedAttacksUnderRuntimeLayer(t *testing.T) {
 	if runtime.GOARCH != "amd64" {
