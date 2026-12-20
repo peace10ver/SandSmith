@@ -56,8 +56,9 @@ output/sandsmith export --input output/raw_trace.json \
 3. filter 直接放行 runtime 白名單（含參數檢查）；其他 syscall，以及切換用的 syscall 與 `execve`，回 `SECCOMP_RET_USER_NOTIF` 交給 launcher。
 4. launcher 用一個 goroutine 接收通知，交給多個 worker 平行判斷（CPU 數，2 到 8 個），慢的 `--allow-from` stack walk 不會擋住其他執行緒。
 5. 判斷依程序的 phase：還在初始化的程序一律放行（`SECCOMP_USER_NOTIF_FLAG_CONTINUE`）；自己呼叫了切換 syscall 的程序轉為 runtime，之後白名單外的呼叫回 EPERM，或依 `--allow-from` 放行。新程序繼承最近的已知祖先的 phase；祖先都已結束的孤兒，只要已有程序在服務就算 runtime（fail closed）。`/proc/<pid>/stat` 的啟動時間用來分辨重複使用的 PID。
-6. 有 Landlock 路徑規則時，程序跨過切換點的那個通知先不回覆，發出它的執行緒就停在那裡。另一個 goroutine（不佔 worker，注入的 syscall 要靠 worker 回覆）以 `PTRACE_SEIZE` + `PTRACE_INTERRUPT` 逐一接上這個程序的每個執行緒，跑到下一個 syscall 入口，注入建立並套用 Landlock 的 syscall，重放原本的 syscall 後 detach。被中斷的通知由 kernel 重新發出，這時已是 runtime。注入期間該執行緒的通知直接放行。重複掃描 `/proc/<pid>/task` 直到沒有新執行緒：已套用的執行緒建立的新執行緒會繼承規則。注入失敗就砍掉整個目標（`SANDSMITH_LANDLOCK_FAILED`），不在少了路徑規則的狀態下服務。seccomp 的 phase 在切換時立刻生效，其他執行緒套上 Landlock 之前有幾毫秒只受 seccomp 限制。
-7. 判斷只看 kernel 已複製的純量參數與 phase，不讀 syscall 指標指向的記憶體，所以 CONTINUE 不會有 TOCTOU 問題。W^X 也由 launcher 判斷：serving 程序要求可執行記憶體一律拒絕，並印出 `SANDSMITH_WX_DENIED`。
+6. 有 Landlock 路徑規則時，程序跨過切換點的那個通知先不回覆，發出它的執行緒就停在那裡。另一個 goroutine（不佔 worker，注入的 syscall 要靠 worker 回覆）以 `PTRACE_SEIZE` + `PTRACE_INTERRUPT` 逐一接上這個程序的每個執行緒，跑到下一個 syscall 入口，注入建立並套用 Landlock 的 syscall，重放原本的 syscall 後 detach。被中斷的通知由 kernel 重新發出，這時已是 runtime。注入期間該執行緒的通知直接放行。重複掃描 `/proc/<pid>/task` 直到沒有新執行緒：已套用的執行緒建立的新執行緒會繼承規則。注入失敗就砍掉整個目標（`SANDSMITH_LANDLOCK_FAILED`），不在少了路徑規則的狀態下服務。注入期間，這個程序所有執行緒的通知（包括被中斷後重新發出的切換 syscall）都排隊不回覆，等每個執行緒都套上 Landlock 才一起判斷：v0.8.3 以前被中斷的 listener 會先被放行，把連線交給還沒套上 Landlock 的 worker（見 [security-tests.md](security-tests.md)）。io_uring 的 kernel worker 執行緒（`PF_IO_WORKER`）不會停在 syscall 入口，略過不注入；ring 上的請求仍以提交者的 Landlock 判斷。
+7. 第一個程序開始服務時，其他還在初始化的程序（master、PostgreSQL 的背景程序）各被注入一層只管「執行」的 Landlock，只允許執行目標本身和它的 ELF interpreter：master 仍可在 reload 時重新執行自己（HAProxy），但被 worker 透過共用記憶體劫持（CVE-2019-0211 的手法）後不能執行 shell。路徑由 kernel 判斷，不讀 execve 的參數，沒有 TOCTOU。訓練時若在服務開始後看過 exec，exec 會進 runtime 白名單，這一層就不套用。
+8. 判斷只看 kernel 已複製的純量參數與 phase，不讀 syscall 指標指向的記憶體，所以 CONTINUE 不會有 TOCTOU 問題。W^X 也由 launcher 判斷：serving 程序要求可執行記憶體一律拒絕，並印出 `SANDSMITH_WX_DENIED`。
 
 和舊的 ptrace launcher 相比：每個 syscall 不再需要 ptrace 停下來；不在白名單的才會有一次通知往返。ptrace 只在每個程序切換時短暫使用一次（以及測試用的攻擊 hook）；已有 debugger 接著的程序無法注入 Landlock，會被砍掉。容器要允許 `ptrace`（容器層已包含），launcher 是目標的祖先，不需要 `CAP_SYS_PTRACE`。filter 從 exec 開始生效，所以容器層的拒絕（ERRNO）優先於通知。目標在自己的 process group，launcher 收到 SIGTERM 會轉送給整個 group，目標結束時清掉 group 裡剩下的程序。需要 Linux 5.8 以上（`pidfd_getfd`、listener 的 POLLHUP）。`--transition-func` 只能用在 record：notification 不能下中斷點。
 
@@ -86,6 +87,7 @@ runtime profile 接受 SandSmith 匯出的 ALLOW/ERRNO 白名單 JSON；參數�
 以下都由錄製結果自動產生，不需要手動設定。
 
 - **socket 只能開錄到的 address family**：錄製時記下 runtime 階段 `socket()` 的第一個參數（`runtime_socket_families`）。匯出時 runtime profile 改成每個 family 一條 `SCMP_CMP_EQ` 條件規則，launcher 的 BPF 也依此檢查（Z3 性質「socket outside recorded families cannot pass directly」）。舊 trace 沒有這個欄位時，socket 照舊不分 family。
+- **io_uring**：ring 上的 openat、socket、sendmsg 不經過 seccomp。實測一個服務程序在 `socket()` 被拒絕後，仍能經 ring 開 UDP socket 並送出封包（Landlock 只管 TCP）。所以 `sandsmith export` 預設從兩層都拿掉 `io_uring_setup`/`io_uring_enter`/`io_uring_register`，程式庫在 `io_uring_setup` 失敗時改用一般 syscall（和 Docker 預設 profile 相同）；一定要 io_uring 的程式用 `--allow-io-uring`。
 - **Landlock 網路規則**：錄製時記下所有 phase 的 `bind`、`connect` 目標 port（`net_ports`）。`sandsmith run` 在啟動目標之前，先讓自己的執行緒套用 Landlock（ABI 4 以上），只允許這些 TCP port；Landlock 會由子程序繼承，launcher 自己不會 bind/connect。錄到落在 kernel 臨時 port 範圍（`ip_local_port_range`）的 port 時，因為每次執行都不同，該方向標成 `bind_any`／`connect_any`，不做限制。UDP 不受 Landlock 管。
 - **Landlock 路徑規則**：程序跨過切換點時才套用（上面第 6 步），初始化不受限制，設定檔改成在新目錄寫 log 也能啟動。（2026-12-20 試過在 exec 前就套用、初始化讀取記確切檔案的版本 v0.8.0：設定一改就啟動失敗，nginx 的 extended suite 全部誤擋，所以改回在切換時套用。）錄製時記下（`paths`）：
   - `write`：任何 phase 建立、寫入、刪除檔案所在的目錄，以及程序開始服務時的工作目錄（redis 的 `--dir` 這類設定，只在 BGSAVE 這種訓練沒跑到的功能才會在那裡寫檔）。

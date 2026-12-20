@@ -34,6 +34,10 @@
 - **Kubescape：已完成五支程式、十個版本的 syscall 學習對照。** 修正 Storage LIST 省略 syscall 清單的問題後，raw 規則標準功能誤擋 6/48、外部探針攔截 40%、共同可測程序內攻擊攔截 70/119（58.82%），加入 OCI base syscalls 之後誤擋相同、攔截率下降至 20% 與 42/119（35.29%）。同場 SandSmith 標準誤擋 0/48、外部探針與共同可測的程序內攻擊均 100%。完整比較與限制見 [Kubescape benchmark](kubescape-benchmark.md)。ARMO 商用 seccomp 產生功能 [8] 尚無測試管道。
 - **Inspektor Gadget、KubeArmor：沒測過。** Inspektor Gadget 的 `advise seccomp-profile` 和 SPO 一樣是錄製產生單層 profile [9]，推論結果會接近 SPO。
 
+### 真實漏洞
+
+用公開 exploit 實測（[security-tests.md](security-tests.md)）：Apache CVE-2021-41773／42013 的路徑穿越讀 `/etc/passwd`，Docker 預設、SPO、Kubescape 都擋不住，只有 SandSmith 的 Landlock 擋下；RCE（Apache mod_cgid、redis CVE-2022-0543、PostgreSQL COPY FROM PROGRAM）SPO、Kubescape、SandSmith 都擋下，Docker 預設全部被打穿。自我攻擊另外找到並修好 5 個 SandSmith 自己的漏洞，包括 io_uring 繞過 seccomp 和被劫持的 master 執行 shell。
+
 ## AccuKnox／KubeArmor 和我們一樣嗎
 
 目標相近（least privilege），做法不同：

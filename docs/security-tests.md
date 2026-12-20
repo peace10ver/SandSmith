@@ -1,0 +1,65 @@
+# 安全測試：真實漏洞與自我攻擊
+
+功能測試和程序內攻擊都是我們自己定義的。這份文件記錄另外兩種測試：用公開漏洞的真實 exploit 打每一種防護，以及刻意找 SandSmith 自己的繞過方式。找到的漏洞照實列出，修好的也保留紀錄。
+
+環境：Linux 7.0 x86-64、Docker。SandSmith v0.8.3（`output/sandsmith-v83`，sha256 `de78ae0933eb…`，完整值在 `output/sandsmith-v83.sha256`）。
+
+## 真實漏洞
+
+`bench/cve.py` 用和 benchmark 相同的方式啟動服務（同樣的映像、訓練、規則），訓練 5 次後送出 exploit。只有不設防時打得進去的案例才算；啟動失敗或出錯不算擋下。
+
+| 漏洞 | 攻擊 | 不設防 | Docker 預設 | SPO | Kubescape | SandSmith |
+| --- | --- | --- | --- | --- | --- | --- |
+| Apache 2.4.49 CVE-2021-41773 | 路徑穿越讀 `/etc/passwd` | 打穿 | 打穿 | 打穿 | 打穿 | **擋下** |
+| 同上 | mod_cgid RCE（`/bin/sh`） | 打穿 | 打穿 | 擋下 | 擋下 | 擋下 |
+| Apache 2.4.50 CVE-2021-42013 | 路徑穿越讀 `/etc/passwd` | 打穿 | 打穿 | 打穿 | 打穿 | **擋下** |
+| 同上 | mod_cgid RCE | 打穿 | 打穿 | 擋下 | 擋下 | 擋下 |
+| Ubuntu redis 5.0.7 CVE-2022-0543 | Lua 沙箱逃逸 `io.popen("id")` | 打穿 | 打穿 | 擋下 | 擋下 | 擋下 |
+| PostgreSQL 16.4／16.5 | `COPY ... FROM PROGRAM 'id'`（CVE-2019-9193，有爭議） | 打穿 | 打穿 | 擋下 | 擋下 | 擋下 |
+
+- **只有 SandSmith 擋得住讀檔類攻擊。** seccomp 只看 syscall 名稱，服務本來就要 `openat`，所以 Docker、SPO、Kubescape 都擋不住讀 `/etc/passwd`。SandSmith 的 Landlock 在服務期間只放行錄到的路徑。
+- **RCE 類三家都擋下**（Docker 預設除外），因為服務本身在訓練時沒有用到建立程序或 Unix socket 的 syscall。SandSmith 在 Apache 擋下的是 worker 連 cgid daemon 的 `socket(AF_UNIX)`，在 PostgreSQL 擋下 `pipe2`、`kill`。
+- **縱深防禦**：redis 的 exploit 照公開 PoC 用完整路徑 `dlopen` liblua，被 Landlock 擋下（不能開檔）。改用只有 soname 的 `liblua5.1.so.0`，glibc 直接沿用已載入的函式庫、不開檔，繞過 Landlock；但 `io.popen` 需要的 `pipe2` 仍被 seccomp 擋下。
+- **這些 RCE 能擋，前提是服務正常時不執行程式。** 18 支程式服務期間都沒有 `execve`。CGI 網站、呼叫 ImageMagick／git／ffmpeg 的服務、開了 `archive_command` 的 PostgreSQL 會在訓練時錄到 `execve`，這時 SandSmith 也擋不住「執行指令」這一步，只剩 Landlock 和網路規則限制後果。
+- SPO 的 apache-cve／redis-cve 規則是在其他實驗同時執行時錄的（spoc 用程式名稱過濾，可能多錄到 syscall，只會讓規則更寬），之後要在空閒時重錄。其他錄製都在單獨執行時完成。
+
+重現：
+
+```bash
+python3 bench/cve.py --target apache-cve --target redis-cve --target postgres \
+  --layers 'output/cve-v83/r1/layers/{target}/{version}' --go-recorder output/sandsmith-v83 --output output/cve/v83
+```
+
+`apache-cve`、`redis-cve` 兩個 target 的映像在 `bench/apache-cve/`、`bench/redis-cve/`；Apache 用公開重現文章的設定（根目錄沒有 deny、啟用 mod_cgid），benchmark 的 workload 本身不用 CGI。
+
+## 自我攻擊找到的漏洞（v0.8.3 已修）
+
+| # | 漏洞 | 怎麼發現 | 修正前 | 修正 |
+| --- | --- | --- | --- | --- |
+| 1 | Landlock 讀取規則以目錄為單位：Apache 服務時只讀 `/etc/localtime`，卻放行整個 `/etc` | CVE-2021-41773 讀 `/etc/passwd` 成功 | 讀得到 | 直接在 `/etc` 下的檔案逐檔授權（`ruleDir`，`TestRuleDir`） |
+| 2 | 注入 Landlock 時的競態：被中斷的 listener 重新呼叫 `accept4` 時直接放行，把連線交給還沒套上 Landlock 的 worker | 同一份規則有時擋有時沒擋；access log 顯示同一個程序裡有的執行緒 403、有的 200 | 30 次讀檔 15 次成功 | 注入期間該程序的所有通知排隊，全部執行緒套好才判斷（`TestHoldWhileConfining`）；之後 180 次全擋 |
+| 3 | io_uring 繞過 seccomp：`socket()` 被拒絕後，經 ring 開 UDP socket 並送出封包 | 專門的攻擊程式（ring 在初始化建立，切換後使用） | 封包送出 | 匯出預設拿掉 io_uring 三個 syscall，`--allow-io-uring` 才保留（`TestLayersDropIOURing`） |
+| 4 | 注入 Landlock 時卡在 io_uring 的 kernel worker 執行緒（它不會到 syscall 入口），MariaDB 停止回應 | 修 #2 之後的全套驗證，MariaDB 誤擋 100% | 服務卡死 | 略過 `PF_IO_WORKER` 執行緒（`TestIOWorkerStat`） |
+| 5 | 不服務的程序（master、PostgreSQL 的 6 個背景程序）一直停在初始化，只受容器層限制，可以 `execve`；worker 竄改共用記憶體劫持 parent（CVE-2019-0211）後就能執行 shell | 數各 target 停在初始化的程序；模擬被劫持的 parent | parent 執行 shell 成功 | 第一個程序開始服務時，其他初始化中的程序注入只管執行的 Landlock，只能執行目標本身和 ELF interpreter（`TestExecLockTree`） |
+
+#5 的第一版直接在 seccomp 拒絕初始化程序的 `execve`，結果 HAProxy 的 graceful reload（master 重新執行自己）誤擋 33%；改成 Landlock 的版本 HAProxy 回到 0%，parent 執行 `/bin/sh` 得到 EACCES，重新執行自己仍可以。用 seccomp 判斷 execve 的路徑參數會有 TOCTOU（路徑在呼叫者記憶體裡，檢查後可以換掉），Landlock 由 kernel 判斷沒有這個問題。
+
+## 檢查過、已經防住的
+
+- **換 ABI**：runtime filter 先檢查 `AUDIT_ARCH_X86_64`，`int 0x80` 的 i386 呼叫直接 kill；x32 呼叫號碼帶 `0x40000000`，不符合任何白名單項目，交給 launcher 時在服務期間被拒絕。容器層只列 `SCMP_ARCH_X86_64`。
+- **io_uring 讀檔**：在切換前建立的 ring 和 worker，切換後開 `/etc/passwd` 仍得到 EACCES：Landlock 以提交者的身分判斷 ring 上的請求。
+- **危險 syscall**：18 支程式的 runtime 白名單沒有 `ptrace`、`process_vm_writev`、`memfd_create`、`execve`、`unshare`、`mount`、`bpf`、`userfaultfd`、`personality`、`pkey_mprotect`、`shmat`。常見的 `mremap`（保留原本的權限，做不出可執行記憶體）和 `tgkill`（同 uid 的程序能收到訊號，最多 DoS）沒有注入或逃逸能力。
+
+## 還沒解決的限制
+
+- **被劫持的 parent 仍能讀檔和連網路。** #5 只擋執行新程式；初始化中的程序沒有路徑規則，能讀容器裡的任何檔案、用容器層允許的 syscall 連線。要擋需要替 master 另外錄一份「服務期間」的規則。
+- **正常會執行程式的服務**：見上面 RCE 的說明。Landlock 的執行權限可以做成路徑白名單（只准 `/usr/bin/convert`），v0.8.0 試過在 exec 前套用 Landlock 但破壞了啟動流程，還沒做。
+- **io_uring 開檔不會被錄到**：ring 上的操作不經過 ptrace，用 `--allow-io-uring` 的程式若在服務時經 ring 開新檔案，路徑不在 Landlock 規則裡，會被誤擋。MariaDB 只用 ring 讀寫已開的 fd，不受影響（而且預設已不用 io_uring）。
+- **stripped binary 不能用 `--allow-from`**：Ubuntu 套件的 redis-server 沒有符號，`rdbSaveBackground` 的呼叫鏈例外無法比對，BGSAVE 誤擋（redis-cve 的 14.29%）。
+- **JIT／延遲載入原生程式庫**：見 [testing.md](testing.md)，fastify、jetty、rabbitmq 和 W^X 衝突。
+
+## v0.8.3 的回歸驗證
+
+最終版 binary 對 18 支程式加 CVE target 各跑一輪（錄製、匯出、標準 suite 與程序內攻擊，開發用 5 支加 extended）。結果在 `output/repeat-v83/`、`output/holdout-v83/`、`output/cve-v83/`，腳本 `output/rerun-scripts/experiments-v83.sh`。
+
+誤擋率、外部探針、程序內攻擊和 v0.8.1 三輪的結果相同：14 支 0%；postgres 33.33%（vacuum_checkpoint）、fastify 33.33%、jetty 和 rabbitmq 100%（W^X）；extended 的 nginx、redis 各 16.67%。MariaDB（修 #4）和 HAProxy（#5 第二版）都是 0%。新的 apache-cve 0%、redis-cve 14.29%（BGSAVE，見上）。
