@@ -248,6 +248,7 @@ func (sv *supervisor) phase(tid, number int) (tgid int, serving, confine bool, e
 		sv.anyRuntime = true
 		sv.installations++
 		fmt.Fprintf(os.Stderr, "SANDSMITH_RUNTIME_APPLIED pid=%d\n", tgid)
+		go sv.warnWritableCode(tgid)
 	}
 	sv.procs[tgid] = current
 	return tgid, current.runtime, confine, nil
@@ -371,6 +372,26 @@ func elfInterpreter(path string) string {
 		}
 	}
 	return ""
+}
+
+// warnWritableCode reports memory that is writable and executable at once
+// (a JIT code cache: the JVM, V8). Denying new executable memory does not
+// stop code written into such a region, so W^X protects nothing there.
+func (sv *supervisor) warnWritableCode(tgid int) {
+	maps, _ := os.ReadFile(fmt.Sprintf("/proc/%d/maps", tgid))
+	if n := writableCode(string(maps)); n > 0 {
+		sv.reportOnce(fmt.Sprintf("SANDSMITH_WX_INEFFECTIVE pid=%d rwx_mappings=%d", tgid, n))
+	}
+}
+
+func writableCode(maps string) int {
+	n := 0
+	for _, line := range strings.Split(maps, "\n") {
+		if fields := strings.Fields(line); len(fields) > 1 && strings.HasPrefix(fields[1], "rwx") {
+			n++
+		}
+	}
+	return n
 }
 
 // hold queues a call from a process that is being confined.

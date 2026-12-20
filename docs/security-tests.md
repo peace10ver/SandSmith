@@ -48,15 +48,17 @@ python3 bench/cve.py --target apache-cve --target redis-cve --target postgres \
 
 - **換 ABI**：runtime filter 先檢查 `AUDIT_ARCH_X86_64`，`int 0x80` 的 i386 呼叫直接 kill；x32 呼叫號碼帶 `0x40000000`，不符合任何白名單項目，交給 launcher 時在服務期間被拒絕。容器層只列 `SCMP_ARCH_X86_64`。
 - **io_uring 讀檔**：在切換前建立的 ring 和 worker，切換後開 `/etc/passwd` 仍得到 EACCES：Landlock 以提交者的身分判斷 ring 上的請求。
+- **經 `/proc/self/mem` 改寫自己的程式碼**（kernel 以 FOLL_FORCE 寫入，不需要 `mprotect`，可繞過 W^X）：不設防時改寫成功，SandSmith 下 `open("/proc/self/mem", O_RDWR)` 失敗，因為 Landlock 對 `/proc/self` 只給讀取。
+- **殺掉或暫停 launcher**：容器裡 launcher 是 PID 1，同一 namespace 送來的 SIGKILL／SIGSTOP 會被 kernel 忽略；即使 launcher 不是 PID 1 而被殺，沒有 listener 的通知回 ENOSYS，等於 fail closed（只會造成 DoS）。
 - **危險 syscall**：18 支程式的 runtime 白名單沒有 `ptrace`、`process_vm_writev`、`memfd_create`、`execve`、`unshare`、`mount`、`bpf`、`userfaultfd`、`personality`、`pkey_mprotect`、`shmat`。常見的 `mremap`（保留原本的權限，做不出可執行記憶體）和 `tgkill`（同 uid 的程序能收到訊號，最多 DoS）沒有注入或逃逸能力。
 
 ## 還沒解決的限制
 
-- **被劫持的 parent 仍能讀檔和連網路。** #5 只擋執行新程式；初始化中的程序沒有路徑規則，能讀容器裡的任何檔案、用容器層允許的 syscall 連線。要擋需要替 master 另外錄一份「服務期間」的規則。
+- **被劫持的 parent 仍能讀檔、送 UDP。** #5 只擋執行新程式。TCP 的 bind／connect 由 launcher 在啟動前套用的 Landlock 網路規則限制，整棵程序樹都適用；但初始化中的程序沒有路徑規則，能讀容器裡的任何檔案，UDP 也不受 Landlock 管。master 啟動時本來就讀 `/etc/passwd`（`User nobody`），重新執行自己時又要重讀，所以替它加路徑規則的效果有限，還沒做。
 - **正常會執行程式的服務**：見上面 RCE 的說明。Landlock 的執行權限可以做成路徑白名單（只准 `/usr/bin/convert`），v0.8.0 試過在 exec 前套用 Landlock 但破壞了啟動流程，還沒做。
 - **io_uring 開檔不會被錄到**：ring 上的操作不經過 ptrace，用 `--allow-io-uring` 的程式若在服務時經 ring 開新檔案，路徑不在 Landlock 規則裡，會被誤擋。MariaDB 只用 ring 讀寫已開的 fd，不受影響（而且預設已不用 io_uring）。
 - **stripped binary 不能用 `--allow-from`**：Ubuntu 套件的 redis-server 沒有符號，`rdbSaveBackground` 的呼叫鏈例外無法比對，BGSAVE 誤擋（redis-cve 的 14.29%）。
-- **JIT／延遲載入原生程式庫**：見 [testing.md](testing.md)，fastify、jetty、rabbitmq 和 W^X 衝突。
+- **JIT：W^X 既會誤擋也防不了。** fastify（V8）和 jetty（JVM code cache）服務時有同時可寫又可執行的記憶體（18 支程式中只有這兩支），攻擊者把程式碼寫進去就能執行，不需要新的可執行記憶體；同時它們要建立新的 JIT 程式碼時又被 W^X 擋下（見 [testing.md](testing.md)，rabbitmq 則是延遲載入原生程式庫）。v0.8.4 起 launcher 在切換時發現這種 mapping 會印 `SANDSMITH_WX_INEFFECTIVE`，提醒 W^X 對這個程序沒有保護效果。
 
 ## v0.8.3 的回歸驗證
 

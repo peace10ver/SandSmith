@@ -125,3 +125,12 @@ func TestExecLockTree(t *testing.T) {
 		t.Fatal("exec lock although training saw an exec while serving")
 	}
 }
+
+func TestWritableCode(t *testing.T) {
+	maps := "7a600d400000-7a600da60000 rwxp 00000000 00:00 0 \n" +
+		"55d1c0000000-55d1c0021000 r-xp 00000000 08:01 12 /usr/bin/node\n" +
+		"7a6014000000-7a6014021000 rw-p 00000000 00:00 0\n"
+	if got := writableCode(maps); got != 1 {
+		t.Fatalf("writableCode = %d", got)
+	}
+}
