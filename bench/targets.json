@@ -38,7 +38,6 @@
       "rdbSaveBackground": [
         "clone",
         "fsync",
-        
         "pipe2",
         "rename",
         "rt_sigaction",
@@ -91,5 +90,223 @@
       "caddyfile"
     ],
     "transition_syscall": "accept4"
+  },
+  "mosquitto": {
+    "versions": [
+      "2.0.18",
+      "2.0.20"
+    ],
+    "command": [
+      "/usr/local/sbin/mosquitto",
+      "-c",
+      "/bench/mosquitto.conf"
+    ],
+    "transition_syscall": "accept"
+  },
+  "haproxy": {
+    "versions": [
+      "2.9.0",
+      "3.0.0"
+    ],
+    "command": [
+      "/usr/local/sbin/haproxy",
+      "-W",
+      "-db",
+      "-f",
+      "/bench/haproxy.cfg",
+      "-p",
+      "/tmp/haproxy.pid"
+    ],
+    "transition_syscall": "accept4"
+  },
+  "nats": {
+    "versions": [
+      "2.10.17",
+      "2.10.18"
+    ],
+    "command": [
+      "/usr/local/bin/nats-server",
+      "-a",
+      "0.0.0.0",
+      "-p",
+      "8080",
+      "-js",
+      "-sd",
+      "/tmp/nats"
+    ],
+    "transition_syscall": "accept4"
+  },
+  "etcd": {
+    "versions": [
+      "3.5.14",
+      "3.5.15"
+    ],
+    "command": [
+      "/usr/local/bin/etcd",
+      "--name",
+      "bench",
+      "--data-dir",
+      "/tmp/etcd",
+      "--listen-client-urls",
+      "http://0.0.0.0:8080",
+      "--advertise-client-urls",
+      "http://127.0.0.1:8080",
+      "--listen-peer-urls",
+      "http://127.0.0.1:2380",
+      "--initial-advertise-peer-urls",
+      "http://127.0.0.1:2380",
+      "--initial-cluster",
+      "bench=http://127.0.0.1:2380"
+    ],
+    "transition_syscall": "accept4"
+  },
+  "gunicorn": {
+    "versions": [
+      "22.0.0",
+      "23.0.0"
+    ],
+    "command": [
+      "/usr/local/bin/python3",
+      "-m",
+      "gunicorn",
+      "--chdir",
+      "/bench",
+      "--bind",
+      "0.0.0.0:8080",
+      "--workers",
+      "2",
+      "--max-requests",
+      "100",
+      "--max-requests-jitter",
+      "0",
+      "--worker-tmp-dir",
+      "/tmp",
+      "--pid",
+      "/tmp/gunicorn.pid",
+      "bench_app:application"
+    ],
+    "transition_syscall": "accept4"
+  },
+  "postgres": {
+    "versions": [
+      "16.4",
+      "16.5"
+    ],
+    "command": [
+      "/usr/lib/postgresql/16/bin/postgres",
+      "-D",
+      "/opt/sandsmith-pgdata",
+      "-p",
+      "8080",
+      "-h",
+      "0.0.0.0",
+      "-k",
+      "/tmp/postgres-socket",
+      "-c",
+      "shared_buffers=16MB",
+      "-c",
+      "max_connections=30"
+    ],
+    "transition_syscall": "recvfrom"
+  },
+  "apache": {
+    "versions": [
+      "2.4.61",
+      "2.4.62"
+    ],
+    "command": [
+      "/opt/httpd/bin/httpd",
+      "-DFOREGROUND",
+      "-f",
+      "/bench/httpd.conf"
+    ],
+    "transition_syscall": "accept4"
+  },
+  "prometheus": {
+    "versions": [
+      "2.53.1",
+      "2.53.2"
+    ],
+    "command": [
+      "/bin/prometheus",
+      "--config.file=/bench/prometheus.yml",
+      "--storage.tsdb.path=/tmp/prometheus",
+      "--web.listen-address=0.0.0.0:8080",
+      "--web.enable-lifecycle",
+      "--web.enable-admin-api"
+    ],
+    "transition_syscall": "accept4"
+  },
+  "fastify": {
+    "versions": [
+      "4.28.0",
+      "4.28.1"
+    ],
+    "command": [
+      "/usr/local/bin/node",
+      "/opt/app/app.js"
+    ],
+    "transition_syscall": "accept4"
+  },
+  "envoy": {
+    "versions": [
+      "1.31.0",
+      "1.31.1"
+    ],
+    "command": [
+      "/usr/local/bin/envoy",
+      "-c",
+      "/bench/envoy.yaml",
+      "--disable-hot-restart",
+      "--concurrency",
+      "2",
+      "-l",
+      "warning"
+    ],
+    "transition_syscall": "accept4"
+  },
+  "mariadb": {
+    "versions": [
+      "10.11.7",
+      "10.11.8"
+    ],
+    "command": [
+      "/usr/sbin/mariadbd",
+      "--datadir=/opt/sandsmith-mariadb",
+      "--port=8080",
+      "--bind-address=0.0.0.0",
+      "--socket=/tmp/mariadb.sock",
+      "--pid-file=/tmp/mariadb.pid",
+      "--skip-grant-tables",
+      "--log-bin=/tmp/mariadb-bin",
+      "--innodb-buffer-pool-size=16M",
+      "--skip-name-resolve"
+    ],
+    "transition_syscall": "accept4"
+  },
+  "jetty": {
+    "versions": [
+      "12.0.11",
+      "12.0.12"
+    ],
+    "command": [
+      "/opt/java/openjdk/bin/java",
+      "-Djava.io.tmpdir=/tmp",
+      "-jar",
+      "/usr/local/jetty/start.jar",
+      "jetty.base=/opt/jetty-base",
+      "jetty.http.port=8080"
+    ],
+    "transition_syscall": "accept"
+  },
+  "rabbitmq": {
+    "versions": [
+      "3.13.6",
+      "3.13.7"
+    ],
+    "command": [
+      "/opt/rabbitmq/sbin/rabbitmq-server"
+    ],
+    "transition_syscall": "accept"
   }
 }

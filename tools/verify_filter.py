@@ -18,6 +18,7 @@ EPERM = 0x00050001
 ENOSYS = 0x00050026
 TRACE = 0x7FF00000
 KILL = 0x80000000
+FIONREAD = 0x541B
 
 DANGEROUS = (
     "execve", "execveat", "memfd_create", "socket", "connect", "ptrace",
@@ -74,7 +75,9 @@ def verify(data):
     native = architecture == ARCH_X86_64
     exec_memory = (args[2] & 4) != 0
     new_process = (args[0] & 0x10000) == 0  # CLONE_THREAD absent
-    ordinary = allowed - {ids[name] for name in ("mmap", "mprotect", "clone", "clone3")}
+    families = data.get("socket_families") or []
+    guarded = {"mmap", "mprotect", "clone", "clone3"} | ({"socket"} if families else set())
+    ordinary = allowed - {ids[name] for name in guarded}
     allow_value = z3.BitVecVal(ALLOW, 32)
     rest_value = z3.BitVecVal(rest, 32)
     expected = z3.If(z3.Or([number == n for n in sorted(ordinary)]), allow_value, rest_value)
@@ -83,6 +86,11 @@ def verify(data):
             expected = z3.If(number == ids[name], z3.If(exec_memory, z3.BitVecVal(EPERM, 32), allow_value), expected)
     if ids["clone"] in allowed:
         expected = z3.If(number == ids["clone"], z3.If(new_process, rest_value, allow_value), expected)
+    family_ok = z3.Or([z3.Extract(31, 0, args[0]) == f for f in families]) if families else z3.BoolVal(False)
+    if families and ids["socket"] in allowed:
+        expected = z3.If(number == ids["socket"], z3.If(family_ok, allow_value, rest_value), expected)
+    fionread = z3.Extract(31, 0, args[1]) == FIONREAD  # kernel reads cmd as unsigned int
+    expected = z3.If(z3.And(number == ids["ioctl"], fionread), allow_value, expected)
     expected = z3.If(number == ids["clone3"], ENOSYS, expected)
     expected = z3.If(native, expected, KILL)
 
@@ -111,7 +119,17 @@ def verify(data):
               z3.And(native, number == ids[name], exec_memory, actual != EPERM))
     prove("clone without CLONE_THREAD cannot pass directly",
           z3.And(native, number == ids["clone"], new_process, actual != rest))
+    if ids["ioctl"] not in allowed:
+        prove("ioctl other than FIONREAD cannot pass directly",
+              z3.And(native, number == ids["ioctl"], z3.Not(fionread), actual != rest))
     for name in DANGEROUS:
+        if ids[name] in allowed:
+            if name == "socket" and families:
+                prove(f"socket outside recorded families {families} cannot pass directly",
+                      z3.And(native, number == ids[name], z3.Not(family_ok), actual != rest))
+            else:
+                print(f"NOTE {name} is allowed by the recorded profile; covered by full equivalence only")
+            continue
         prove(f"{name} {'requires launcher review' if data['trace_rest'] else 'denied'}",
               z3.And(native, number == ids[name], actual != rest))
     print(f"{'FAILED' if failures else 'VERIFIED'}: {failures} failing properties")

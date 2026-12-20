@@ -4,6 +4,7 @@ package recorder
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
@@ -11,8 +12,10 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -88,9 +91,16 @@ type session struct {
 	// (or descend from one). Only they get the runtime filter: a supervisor
 	// such as nginx's master never accepts untrusted input and keeps the
 	// outer layer, so it can still respawn workers or reopen logs.
-	runtimeProcs map[int]bool
-	allowFrom    map[string]map[int]bool // function -> syscall numbers it may use
-	allowedFrom  map[string]bool
+	runtimeProcs      map[int]bool
+	allowFrom         map[string]map[int]bool // function -> syscall numbers it may use
+	allowedFrom       map[string]bool
+	landlocked        map[int]bool // threads confined by Landlock
+	landlockRules     []landlockRule
+	landlockHandled   uint64
+	ephemeral         [2]int       // the kernel's ephemeral port range
+	attackRequested   atomic.Bool  // SIGUSR2 under SANDSMITH_TEST_ATTACKS=1
+	shadowStackChecks int          // --allow-from decisions taken from the CET shadow stack
+	cwdRecorded       map[int]bool // serving processes whose working directory is filed
 }
 
 func syscallArchitecture(name string) (*arch.Info, error) {
@@ -229,14 +239,17 @@ func (s *session) frames(pid int, t *task, info syscallInfo) []Frame {
 	return s.symbolizer.unwind(pid, maps, info.IP, info.SP, depth)
 }
 
-func (s *session) addEvent(number int, name string, frames []Frame) {
-	key := eventKey{s.phase, number, frameKey(frames)}
+// addEvent files a syscall under the phase of the process that made it, so a
+// worker still initializing when another one starts serving stays in "init",
+// matching where the runtime layer is installed.
+func (s *session) addEvent(phase string, number int, name string, frames []Frame) {
+	key := eventKey{phase, number, frameKey(frames)}
 	if index, ok := s.events[key]; ok {
 		s.trace.Events[index].Count++
 		return
 	}
 	s.events[key] = len(s.trace.Events)
-	s.trace.Events = append(s.trace.Events, Event{s.phase, number, name, 1, frames})
+	s.trace.Events = append(s.trace.Events, Event{phase, number, name, 1, frames})
 }
 
 func (s *session) syscallStop(pid int, t *task) error {
@@ -261,7 +274,7 @@ func (s *session) syscallStop(pid int, t *task) error {
 		// A time-based transition has no per-process event, so it covers every process.
 		inRuntime := s.runtimeProcs[t.tgid] || (s.options.TransitionAfter > 0 && s.phase == "runtime")
 		if len(s.options.RuntimeSyscalls) > 0 && inRuntime && !s.applied[t.tgid] {
-			if err := installRuntime(pid, info, s.options.RuntimeSyscalls, len(s.allowFrom) > 0); err != nil {
+			if err := installRuntime(pid, info, s.options.RuntimeSyscalls, s.options.SocketFamilies, len(s.allowFrom) > 0); err != nil {
 				return fmt.Errorf("install runtime filter in process %d: %w", t.tgid, err)
 			}
 			s.applied[t.tgid] = true
@@ -271,8 +284,55 @@ func (s *session) syscallStop(pid int, t *task) error {
 			// replay, now under the runtime filter.
 			return nil
 		}
+		// Landlock binds one thread; each runtime thread gets it before its
+		// first syscall under the runtime layer, which allows path calls.
+		if s.landlockRules != nil && s.applied[t.tgid] && !s.landlocked[pid] {
+			if err := installLandlock(pid, info, s.landlockRules, s.landlockHandled); err != nil {
+				return fmt.Errorf("install Landlock in thread %d: %w", pid, err)
+			}
+			s.landlocked[pid] = true
+			return nil
+		}
+		if inRuntime && s.attackRequested.CompareAndSwap(true, false) {
+			lines, err := injectAttacks(pid, info)
+			s.trace.attackLines = append(s.trace.attackLines, lines...)
+			for _, line := range lines {
+				fmt.Fprintln(os.Stderr, line)
+			}
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "SANDSMITH_TEST_ATTACKS failed: %v\n", err)
+			}
+			return nil
+		}
 		t.lastSyscall = name
-		s.addEvent(number, name, s.frames(pid, t, info))
+		phase := "init"
+		if inRuntime {
+			phase = "runtime"
+		}
+		s.addEvent(phase, number, name, s.frames(pid, t, info))
+		recordPath(s.trace.Paths, pid, t.tgid, name, info.Arguments, inRuntime)
+		if inRuntime && !s.cwdRecorded[t.tgid] {
+			s.cwdRecorded[t.tgid] = true
+			recordWorkingDir(s.trace.Paths, pid)
+		}
+		if name == "socket" && inRuntime {
+			s.trace.RuntimeSocketFamilies = insertSorted(s.trace.RuntimeSocketFamilies, int(int32(info.Arguments[0])))
+		}
+		if name == "bind" || name == "connect" {
+			port, ok := inetPort(pid, info.Arguments[1], info.Arguments[2])
+			ephemeral := port >= s.ephemeral[0] && port <= s.ephemeral[1]
+			switch {
+			case !ok:
+			case name == "bind" && ephemeral:
+				s.trace.NetPorts.BindAny = true
+			case name == "bind":
+				s.trace.NetPorts.Bind = insertSorted(s.trace.NetPorts.Bind, port)
+			case ephemeral:
+				s.trace.NetPorts.ConnectAny = true
+			default:
+				s.trace.NetPorts.Connect = insertSorted(s.trace.NetPorts.Connect, port)
+			}
+		}
 	} else if info.Operation == syscallExit {
 		if s.applied[t.tgid] && t.lastSyscall != "" && int64(info.Number) == -int64(unix.EPERM) {
 			number, known := s.arch.SyscallNames[t.lastSyscall]
@@ -321,19 +381,62 @@ func (s *session) seccompStop(pid int, t *task) error {
 func (s *session) allowedCaller(pid int, t *task, info syscallInfo, number int) (string, bool) {
 	delete(s.maps, t.tgid) // forks and mappings change; judge against current maps
 	maps := s.readMaps(pid, t.tgid)
-	for _, f := range s.symbolizer.unwind(pid, maps, info.IP, info.SP, allowFromDepth) {
-		if f.Source != "elf" {
-			continue
+	if !isSyscallInstruction(readBefore(pid, info.IP, syscallInstructionLength)) {
+		fmt.Fprintf(os.Stderr, "SANDSMITH_CALLCHAIN_REJECTED syscall=%d reason=no-syscall-instruction\n", number)
+		return "", false
+	}
+	// With a CET shadow stack the hardware keeps the return addresses, so a
+	// ROP chain cannot forge the caller: judge from it and skip unwinding.
+	if ssp, ok := shadowStackPointer(pid); ok {
+		// The function holding the syscall instruction is not on the shadow stack; its callers are.
+		if function, ok := s.allowedFunction(s.symbolizer.frame(maps, info.IP-1), number); ok {
+			s.trace.shadowStackChecks++
+			return function, true
 		}
-		pc, err := strconv.ParseUint(strings.TrimPrefix(f.Offset, "0x"), 16, 64)
-		if err != nil {
-			continue
+		for i := 0; i < allowFromDepth; i++ {
+			var entry [8]byte
+			if n, err := unix.PtracePeekData(pid, uintptr(ssp)+uintptr(8*i), entry[:]); err != nil || n != 8 {
+				break
+			}
+			ret := binary.LittleEndian.Uint64(entry[:])
+			if ret == 0 {
+				break
+			}
+			if function, ok := s.allowedFunction(s.symbolizer.frame(maps, ret-1), number); ok {
+				s.trace.shadowStackChecks++
+				return function, true
+			}
 		}
-		if function := s.symbolizer.module(f.Binary).resolve(pc).Function; s.allowFrom[function][number] {
+		return "", false
+	}
+	seen := []string{}
+	for i, f := range s.symbolizer.unwind(pid, maps, info.IP, info.SP, allowFromDepth) {
+		seen = append(seen, f.Function+"@"+f.Source)
+		// Every caller frame must return just after a call instruction; ROP
+		// chains built from arbitrary gadgets usually fail this.
+		if address, err := strconv.ParseUint(strings.TrimPrefix(f.Address, "0x"), 16, 64); i > 0 && (err != nil || !callPrecedes(readBefore(pid, address+1, 7))) {
+			fmt.Fprintf(os.Stderr, "SANDSMITH_CALLCHAIN_REJECTED syscall=%d reason=frame-%d-not-after-call\n", number, i)
+			return "", false
+		}
+		if function, ok := s.allowedFunction(f, number); ok {
 			return function, true
 		}
 	}
+	fmt.Fprintf(os.Stderr, "SANDSMITH_CALLCHAIN_NO_MATCH syscall=%d frames=%s\n", number, strings.Join(seen, ","))
 	return "", false
+}
+
+// allowedFunction reports the function of frame f when --allow-from lets it make syscall number.
+func (s *session) allowedFunction(f Frame, number int) (string, bool) {
+	if f.Source != "elf" {
+		return "", false
+	}
+	pc, err := strconv.ParseUint(strings.TrimPrefix(f.Offset, "0x"), 16, 64)
+	if err != nil {
+		return "", false
+	}
+	function := s.symbolizer.module(f.Binary).resolve(pc).Function
+	return function, s.allowFrom[function][number]
 }
 
 func (s *session) stop(pid int, status unix.WaitStatus) error {
@@ -555,8 +658,22 @@ func Record(ctx context.Context, options Options) (*Trace, error) {
 	if stdout == nil {
 		stdout = os.Stdout
 	}
+	env := os.Environ()
+	if len(options.RuntimeSyscalls) > 0 {
+		env = preloadUnwinder(env, unwinderPaths)
+	}
+	if options.LandlockNet != nil {
+		// Landlock is per thread and inherited by children: restricting this
+		// locked thread confines the tracee from exec on. The launcher itself
+		// never binds or connects.
+		runtime.LockOSThread() // never unlocked: the restricted thread must not serve other goroutines
+		if err := restrictNet(options.LandlockNet); err != nil {
+			return nil, fmt.Errorf("landlock: %w", err)
+		}
+		fmt.Fprintf(os.Stderr, "SANDSMITH_LANDLOCK_NET bind=%v (any=%t) connect=%v (any=%t)\n", options.LandlockNet.Bind, options.LandlockNet.BindAny, options.LandlockNet.Connect, options.LandlockNet.ConnectAny)
+	}
 	process, err := os.StartProcess(executable, options.Command, &os.ProcAttr{
-		Env: os.Environ(), Files: []*os.File{os.Stdin, stdout, os.Stderr},
+		Env: env, Files: []*os.File{os.Stdin, stdout, os.Stderr},
 		Sys: &syscall.SysProcAttr{Ptrace: true},
 	})
 	if err != nil {
@@ -568,12 +685,27 @@ func Record(ctx context.Context, options Options) (*Trace, error) {
 		Arch: info.Name, KernelRelease: kernelRelease(), BinaryPath: executable,
 		Arguments: options.Command, PID: process.Pid, StopReason: "exit", ExitCode: -1,
 		Transition: transition, Events: []Event{}, rawMaps: make(map[mapping]bool),
+		NetPorts: &NetPorts{Bind: []int{}, Connect: []int{}}, Paths: &FilePaths{Write: []string{}, Read: []string{}},
 	}
 	s := &session{
 		options: options, arch: info, trace: trace, start: start, symbolizer: newSymbolizer(),
 		tasks: make(map[int]*task), seenTasks: make(map[int]bool), processes: make(map[int]bool),
 		maps: make(map[int][]mapping), events: make(map[eventKey]int), phase: "init", applied: make(map[int]bool), runtimeSet: make(map[int]bool), denied: make(map[string]bool),
 		runtimeProcs: make(map[int]bool), allowFrom: make(map[string]map[int]bool), allowedFrom: make(map[string]bool),
+		landlocked: make(map[int]bool), ephemeral: ephemeralPorts(), cwdRecorded: make(map[int]bool),
+	}
+	if options.LandlockPaths != nil && len(options.RuntimeSyscalls) > 0 {
+		if s.landlockHandled, err = landlockHandled(); err != nil {
+			return nil, err
+		}
+		s.landlockRules = landlockRules(options.LandlockPaths)
+		s.options.RuntimeSyscalls = slices.Clone(s.options.RuntimeSyscalls) // never grow the caller's slice
+		for _, name := range LandlockPathCalls {
+			if number, ok := info.SyscallNames[name]; ok && !slices.Contains(s.options.RuntimeSyscalls, number) {
+				s.options.RuntimeSyscalls = append(s.options.RuntimeSyscalls, number)
+			}
+		}
+		fmt.Fprintf(os.Stderr, "SANDSMITH_LANDLOCK_PATHS write=%v read=%v\n", options.LandlockPaths.Write, options.LandlockPaths.Read)
 	}
 	for function, names := range options.AllowFrom {
 		s.allowFrom[function] = make(map[int]bool)
@@ -581,8 +713,18 @@ func Record(ctx context.Context, options Options) (*Trace, error) {
 			s.allowFrom[function][info.SyscallNames[name]] = true
 		}
 	}
-	for _, number := range options.RuntimeSyscalls {
+	for _, number := range s.options.RuntimeSyscalls {
 		s.runtimeSet[number] = true
+	}
+	if os.Getenv("SANDSMITH_TEST_ATTACKS") == "1" { // test-only: bench in-process attacks for static binaries
+		requests := make(chan os.Signal, 1)
+		signal.Notify(requests, syscall.SIGUSR2)
+		defer signal.Stop(requests)
+		go func() {
+			for range requests {
+				s.attackRequested.Store(true)
+			}
+		}()
 	}
 	defer s.symbolizer.close()
 	root := s.addTask(process.Pid, false, nil)
@@ -622,7 +764,7 @@ func Record(ctx context.Context, options Options) (*Trace, error) {
 	if options.TransitionSyscall == "execve" {
 		s.trigger(root)
 	}
-	s.addEvent(info.SyscallNames["execve"], "execve", []Frame{})
+	s.addEvent("init", info.SyscallNames["execve"], "execve", []Frame{})
 	if err := unix.PtraceSyscall(process.Pid, 0); err != nil {
 		return nil, err
 	}
@@ -638,4 +780,131 @@ func Record(ctx context.Context, options Options) (*Trace, error) {
 	s.symbolizer.explain(trace.Events)
 	trace.Finish()
 	return trace, nil
+}
+
+var unwinderPaths = []string{"/lib/x86_64-linux-gnu/libgcc_s.so.1", "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1",
+	"/lib/aarch64-linux-gnu/libgcc_s.so.1", "/usr/lib/aarch64-linux-gnu/libgcc_s.so.1",
+	"/lib64/libgcc_s.so.1", "/usr/lib64/libgcc_s.so.1", "/lib/libgcc_s.so.1", "/usr/lib/libgcc_s.so.1"}
+
+// preloadUnwinder loads libgcc_s up front. glibc dlopens it lazily in
+// pthread_exit/pthread_cancel, and the runtime layer's W^X guard denies that
+// executable mapping, so a worker thread exiting in the serving phase aborts
+// (Apache graceful reload). Static binaries ignore LD_PRELOAD.
+// shortcut: covers libgcc_s only; NSS or iconv modules dlopened while serving still fail, preload them the same way when a target needs them.
+func preloadUnwinder(env []string, candidates []string) []string {
+	library := ""
+	for _, path := range candidates {
+		if _, err := os.Stat(path); err == nil {
+			library = path
+			break
+		}
+	}
+	if library == "" {
+		return env
+	}
+	for i, entry := range env {
+		if value, ok := strings.CutPrefix(entry, "LD_PRELOAD="); ok {
+			if strings.Contains(value, "libgcc_s") {
+				return env
+			}
+			out := append([]string{}, env...)
+			out[i] = "LD_PRELOAD=" + library + ":" + value
+			return out
+		}
+	}
+	return append(append([]string{}, env...), "LD_PRELOAD="+library)
+}
+
+// readBefore returns the n bytes of tracee memory ending at address (nil on failure).
+func readBefore(pid int, address uint64, n int) []byte {
+	if address < uint64(n) {
+		return nil
+	}
+	buf := make([]byte, n)
+	if count, err := unix.PtracePeekData(pid, uintptr(address-uint64(n)), buf); err != nil || count != n {
+		return nil
+	}
+	return buf
+}
+
+// inetPort reads the port of an AF_INET or AF_INET6 sockaddr in tracee memory.
+func inetPort(pid int, address, length uint64) (int, bool) {
+	if length < 4 {
+		return 0, false
+	}
+	buf := make([]byte, 4)
+	if count, err := unix.PtracePeekData(pid, uintptr(address), buf); err != nil || count != 4 {
+		return 0, false
+	}
+	family := int(buf[0]) | int(buf[1])<<8
+	if family != unix.AF_INET && family != unix.AF_INET6 {
+		return 0, false
+	}
+	return int(buf[2])<<8 | int(buf[3]), true
+}
+
+// landlockNetPortAttr mirrors struct landlock_net_port_attr (Landlock ABI 4).
+type landlockNetPortAttr struct {
+	AllowedAccess uint64
+	Port          uint64
+}
+
+const landlockRuleNetPort = 2
+
+// restrictNet confines the calling thread, and every process it starts, to
+// binding and connecting the listed TCP ports.
+func restrictNet(ports *NetPorts) error {
+	abi, _, errno := unix.Syscall(unix.SYS_LANDLOCK_CREATE_RULESET, 0, 0, unix.LANDLOCK_CREATE_RULESET_VERSION)
+	if errno != 0 || abi < 4 {
+		return fmt.Errorf("kernel lacks Landlock network rules (ABI %d, errno %v)", abi, errno)
+	}
+	attr := unix.LandlockRulesetAttr{}
+	if !ports.BindAny {
+		attr.Access_net |= unix.LANDLOCK_ACCESS_NET_BIND_TCP
+	}
+	if !ports.ConnectAny {
+		attr.Access_net |= unix.LANDLOCK_ACCESS_NET_CONNECT_TCP
+	}
+	if attr.Access_net == 0 {
+		return nil // both directions use ephemeral ports: nothing to limit
+	}
+	fd, _, errno := unix.Syscall(unix.SYS_LANDLOCK_CREATE_RULESET, uintptr(unsafe.Pointer(&attr)), 16, 0) // sizeof(attr) up to access_net
+	if errno != 0 {
+		return fmt.Errorf("create ruleset: %w", errno)
+	}
+	defer unix.Close(int(fd))
+	add := func(access uint64, ports []int) error {
+		for _, port := range ports {
+			if access == 0 {
+				break // direction not handled
+			}
+			rule := landlockNetPortAttr{AllowedAccess: access, Port: uint64(port)}
+			if _, _, errno := unix.Syscall6(unix.SYS_LANDLOCK_ADD_RULE, fd, landlockRuleNetPort, uintptr(unsafe.Pointer(&rule)), 0, 0, 0); errno != 0 {
+				return fmt.Errorf("add port %d: %w", port, errno)
+			}
+		}
+		return nil
+	}
+	if err := add(attr.Access_net&unix.LANDLOCK_ACCESS_NET_BIND_TCP, ports.Bind); err != nil {
+		return err
+	}
+	if err := add(attr.Access_net&unix.LANDLOCK_ACCESS_NET_CONNECT_TCP, ports.Connect); err != nil {
+		return err
+	}
+	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
+		return err
+	}
+	if _, _, errno := unix.Syscall(unix.SYS_LANDLOCK_RESTRICT_SELF, fd, 0, 0); errno != 0 {
+		return fmt.Errorf("restrict self: %w", errno)
+	}
+	return nil
+}
+
+// ephemeralPorts reads the local port range the kernel picks ephemeral ports from.
+func ephemeralPorts() [2]int {
+	ports := [2]int{32768, 60999}
+	if data, err := os.ReadFile("/proc/sys/net/ipv4/ip_local_port_range"); err == nil {
+		fmt.Sscan(string(data), &ports[0], &ports[1]) //nolint:errcheck // keep the default on a parse error
+	}
+	return ports
 }

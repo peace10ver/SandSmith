@@ -18,7 +18,7 @@ Docker 使用目前 daemon 的內建 profile；Kubernetes 的 RuntimeDefault 由
 
 ## Dataset
 
-擴充 test set 的 13 支新增候選與固定版本測試資料已整理於 [test-set.json](test-set.json)，取得方式、workload 規格及切分見 [test-set.md](../docs/test-set.md)。以下為目前已接入 benchmark 的五支程式。
+擴充 test set 的 13 支新增候選與固定版本測試資料已整理於 [test-set.json](test-set.json)，取得方式、workload 規格及切分見 [test-set.md](../docs/test-set.md)。以下原始 benchmark 指標使用五支開發集服務。新增 validation targets 須以 `--target NAME` 明確選取，無參數的預設仍為原五支程式。
 
 `targets.json` 固定每支程式的兩個版本、啟動參數。前四支的初始版本與 SysPart/TSP 一致，第二版用於 profile 差異。Caddy 使用官方映像中的 Go 執行檔。其他目標從固定版本的 upstream tarball 編譯，保留除錯符號。共用 Debian 12 映像提供 strace、編譯器及現有的五支攻擊探針。
 
@@ -29,6 +29,8 @@ Docker 使用目前 daemon 的內建 profile；Kubernetes 的 RuntimeDefault 由
 | memcached | 1.5.21 | 1.6.9 | set / get | add、incr / decr、append、delete |
 | lighttpd | 1.4.54 | 1.4.59 | GET 固定訓練頁 | 新檔案、HEAD、Range、404 |
 | caddy | 2.8.4 | 2.9.1 | GET 固定訓練頁 | 新檔案、HEAD、Range、404 |
+
+最終 target holdout 的 6 支程式（prometheus、fastify、envoy、mariadb、jetty、rabbitmq）同樣用 `--target NAME` 選取。它們以官方映像為基底（以 digest 固定），從 `sandsmith-bench-base:1` 複製靜態探針，因此需要先建好基底映像。fastify 只固定 fastify 本身的版本，相依套件在建置時依 semver 範圍解析。各自的負載與 held-out test 見 [test-set.md](../docs/test-set.md#最終-target-holdout)。
 
 各服務的 Dockerfile 與設定放在各自目錄。三種 HTTP daemon 使用同一個 HTTP workload，以確保請求一致。Redis、memcached 的 workload 分別實作其文字協定。每個 profile 的 test 在全新的容器上執行，測試不會加入 train trace。HTTP readiness 使用訓練頁，Redis 用 PING，memcached 用 version。readiness 屬於共同的服務啟動流程。
 
@@ -158,7 +160,10 @@ Go ptrace 實作完成後，以相同 workload 一次重跑 50 列，結果保�
 - `targets.json` 的 `allow_from`（`{函式: [syscall, ...]}`）會以 `--allow-from FUNC=SYSCALL,...` 傳給 launcher，只在有 runtime 層的 profile 生效（例如 redis 的 `rdbSaveBackground`，見 [`docs/static-analysis.md`](../docs/static-analysis.md)）。
 - 讀 `/etc/passwd`、在既有連線寫資料這兩項列在 `inprocess_limits_allowed`，不計入攔截率：seccomp 看不到路徑，也分不出正常回應和外洩，分別需要 Landlock 與流量管控。
 - 「放行」指 seccomp 讓呼叫進到 kernel；例如 mount 會先因路徑不存在回 ENOENT，實際掛載仍會被 capability 擋下。
-- caddy 是靜態 Go 執行檔，LD_PRELOAD 無效，目前略過。
+- 靜態 Go 執行檔（caddy、etcd、nats、prometheus，見 `STATIC_TARGETS`）不吃 LD_PRELOAD：改用 launcher 的測試掛鉤。bench 設定 `SANDSMITH_TEST_ATTACKS=1`，用 `docker kill --signal SIGUSR2` 通知 launcher（容器的 PID 1），launcher 以 ptrace 在一個 runtime 執行緒注入同樣的攻擊，結果從容器 log 讀出。unconfined baseline 和沒有 runtime 層的 profile 會改用 launcher 的錄製模式執行，讓掛鉤生效。
+- `--allow-from-file FILE` 用 `sandsmith recommend` 的輸出取代 `targets.json` 的 `allow_from`。
+- `--runtime-overhead` 量 train 負載在 launcher 下和不在 launcher 下的時間（各 3 輪取中位數），輸出 `runtime_overhead_pct`。
+- 每列的 `degradation_signals` 列出測試通過時仍被 launcher 拒絕的 syscall，以及受限後才出現的服務 warning（見 [testing.md](../docs/testing.md#功能降級偵測)）。
 
 每個 profile 會多出 `<label>-inprocess.json`（每項攻擊的 ret/errno 與判定），summary 多出 `inprocess_*` 欄位。
 
@@ -210,3 +215,8 @@ python3 bench/benchmark.py --skip-build --methods default strace --with-spo-base
 3. 使用相同 bench 評測 SandSmith 並驗證成對版本的 PR Markdown syscall 差異。
 4. spoc 比較已接入同一 benchmark，待使用者執行有權限的錄製步驟。Go eBPF backend 暫緩。
 5. 客戶訪談、覆蓋率改進、CI 整合與 MCP/gVisor 方向繼續依照產品驗證結果安排。
+
+
+## 獨立擴充的 held-out suite
+
+`--held-out-suite extended` 使用原先未曾錄製的 44 項功能案例，train 及原本的 profile 保持一致。支援原開發集五支程式，重現指令、三輪結果及拒絕 syscall 見 [測試文件](../docs/testing.md#獨立擴充負載凍結既有-profile)。

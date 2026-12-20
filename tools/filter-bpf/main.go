@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"slices"
 
 	"github.com/elastic/go-seccomp-bpf/arch"
 	"sandsmith/internal/profile"
@@ -25,7 +26,11 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	numbers, err := profile.ReadRuntime(data, "x86_64")
+	numbers, families, err := profile.ReadRuntime(data, "x86_64")
+	if err != nil {
+		return err
+	}
+	_, paths, err := profile.ReadLandlock(data)
 	if err != nil {
 		return err
 	}
@@ -33,12 +38,21 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	if paths != nil { // the launcher allows path calls once Landlock confines them
+		for _, name := range recorder.LandlockPathCalls {
+			if number, ok := info.SyscallNames[name]; ok && !slices.Contains(numbers, number) {
+				numbers = append(numbers, number)
+			}
+		}
+		slices.Sort(numbers)
+	}
 	return json.NewEncoder(os.Stdout).Encode(struct {
-		Program   []byte         `json:"program"`
-		Allowlist []int          `json:"allowlist"`
-		Syscalls  map[string]int `json:"syscalls"`
-		TraceRest bool           `json:"trace_rest"`
-	}{recorder.RuntimeFilterBytes(numbers, *traceRest), numbers, info.SyscallNames, *traceRest})
+		Program        []byte         `json:"program"`
+		Allowlist      []int          `json:"allowlist"`
+		SocketFamilies []int          `json:"socket_families"`
+		Syscalls       map[string]int `json:"syscalls"`
+		TraceRest      bool           `json:"trace_rest"`
+	}{recorder.RuntimeFilterBytes(numbers, families, *traceRest), numbers, families, info.SyscallNames, *traceRest})
 }
 
 func main() {

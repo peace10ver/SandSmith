@@ -3,6 +3,7 @@ package recorder
 
 import (
 	"os"
+	"slices"
 	"sort"
 	"time"
 )
@@ -20,6 +21,14 @@ type Options struct {
 	// AllowFrom maps a function to the syscalls outside RuntimeSyscalls that
 	// calls made within it may still use (rare features such as redis BGSAVE).
 	AllowFrom map[string][]string
+	// SocketFamilies, when set, limits a runtime-allowed socket() to these
+	// address families (those the serving phase was recorded using).
+	SocketFamilies []int
+	// LandlockNet, when set, limits TCP bind and connect to these ports for the whole run.
+	LandlockNet *NetPorts
+	// LandlockPaths, when set, confines runtime processes to these directories
+	// and lets the runtime layer allow path syscalls.
+	LandlockPaths *FilePaths
 }
 
 type Transition struct {
@@ -75,6 +84,15 @@ type Trace struct {
 	Summary              Summary    `json:"summary"`
 	Events               []Event    `json:"events"`
 	rawMaps              map[mapping]bool
+	// RuntimeSocketFamilies are the address families socket() used in the serving phase.
+	RuntimeSocketFamilies []int `json:"runtime_socket_families,omitempty"`
+	// NetPorts are the IPv4/IPv6 ports passed to bind and connect in any phase
+	// (nil in traces recorded before they were collected).
+	NetPorts *NetPorts `json:"net_ports,omitempty"`
+	// Paths are the directories the program wrote in, and read in while serving (nil in older traces).
+	Paths             *FilePaths `json:"paths,omitempty"`
+	attackLines       []string   // test-only injected attack results
+	shadowStackChecks int        // --allow-from decisions taken from the CET shadow stack
 }
 
 func (t *Trace) computeSummary() {
@@ -110,4 +128,29 @@ func (t *Trace) Finish() {
 		}
 		return frameKey(a.Frames) < frameKey(b.Frames)
 	})
+}
+
+// NetPorts lists the TCP ports a program binds and connects to; the launcher
+// turns them into a Landlock network ruleset.
+type NetPorts struct {
+	Bind    []int `json:"bind"`
+	Connect []int `json:"connect"`
+	// BindAny/ConnectAny mark a direction that used a port from the kernel's
+	// ephemeral range: such ports change every run, so it is left unlimited.
+	BindAny    bool `json:"bind_any,omitempty"`
+	ConnectAny bool `json:"connect_any,omitempty"`
+}
+
+func insertSorted(values []int, value int) []int {
+	if index, found := slices.BinarySearch(values, value); !found {
+		values = slices.Insert(values, index, value)
+	}
+	return values
+}
+
+func insertSortedString(values []string, value string) []string {
+	if index, found := slices.BinarySearch(values, value); !found {
+		values = slices.Insert(values, index, value)
+	}
+	return values
 }

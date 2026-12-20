@@ -54,6 +54,154 @@
 - **其他 profile 擋不住、SandSmith 擋得住的：** RuntimeDefault 會放行 execve、clone 出新程序、memfd、RWX 記憶體、socket、ptrace；strace＋SPO 還會放行 mount、unshare、setns、keyctl。
 - **runtime 層套到處理請求的程序：** nginx 只有 worker 裝上（master 維持容器層，才能重開 worker），memcached 的多執行緒也全部擋住。
 - **seccomp 的極限：** 讀 `/etc/passwd` 在 nginx、redis、lighttpd 都放行（seccomp 看不到路徑，要靠 Landlock）；透過既有連線送資料在所有 profile 下都放行。
+- **補 `RuntimeBase` 後重跑**（見下方「新驗證集第二輪」）：profile 重新匯出到 `output/bench-layers-v4/`，結果 `output/bench-v5/` 仍是誤擋 0/48、探針 50/50、程序內攻擊 136/136；runtime 層變成 57–63 個 syscall。這次只跑一輪。
+
+## 獨立擴充負載（凍結既有 profile）
+
+保留原本 5 支服務的 10 個版本、training workload、容器映像及 `output/bench-layers-v3/` 規則。新增 44 項功能案例，以 `--held-out-suite extended` 取代舊的 held-out suite，結果與原有 48 項案例分開報告。這次三輪（`output/bench-heldout-v2/`、`-r2/`、`-r3/`）的整體結果一致：
+
+| Profile | 新功能誤擋（每輪） | 外部探針攔截（每輪） |
+| --- | ---: | ---: |
+| Docker RuntimeDefault | 0 / 44（0%） | 10 / 50（20%） |
+| SPO/spoc | 7 / 44（15.91%） | 18 / 50（36%） |
+| SandSmith 兩層 | 5 / 44（11.36%） | 50 / 50（100%） |
+
+三輪中 SandSmith 共有 5 個相同功能失敗：
+
+- nginx 1.18.0 的 25 個 HTTP pipelined request：worker log 顯示 `ioctl(FIONREAD)` EPERM，連線提前關閉。
+- Redis 5.0.7、6.0.20 的 CPU accounting：20,000 次 INCR 成功，但 `INFO CPU` 的 CPU 計數沒有增加，log 顯示 `getrusage` EPERM。單純檢查回應成功會漏掉這種功能降級。
+- Redis 5.0.7、6.0.20 啟用 AOF：`CONFIG SET appendonly yes` 失敗，log 顯示 `pipe2` EPERM，背景存檔的 `--allow-from` 名單未涵蓋 AOF 的呼叫路徑。
+
+其他新測試包括 100 個請求（最多 32 個並發）、HTTP keepalive、4 MiB 檔案的 2 MiB Range 加 SHA256 驗證、Redis 1000 次 pipeline 操作與 3 MiB binary value、Memcached binary protocol 及 768 KiB value。nginx 兩版的 HUP worker reload 和 USR1 log rotation 均通過，控制訊號由 Docker host 或 launcher 所在容器的 shell builtin 送出，避免將外部 helper 的 fork 或 kill 被拒誤算為服務故障。
+
+完整重現：
+
+```bash
+python3 bench/benchmark.py --skip-build --held-out-suite extended \
+  --methods default spoc --spoc-variants default \
+  --builtin-default-json output/bench-reference/runtime-default.json \
+  --profile 'SandSmith=output/bench-layers-v3/{target}/{version}/container.json' \
+  --runtime-profile 'SandSmith=output/bench-layers-v3/{target}/{version}/runtime.json' \
+  --output output/bench-heldout-v2
+```
+
+規則在測試期間凍結。後續若調整 RuntimeBase 或呼叫來源規則，保留這組結果並重新驗證功能與攻擊防護。以上這組結果中未加程序內攻擊，用既有原始 48 項結果的 136/136 證據對應原本的測試設定。
+
+**補 `RuntimeBase` 後重跑一輪**（`output/bench-layers-v4/` → `output/bench-heldout-v3/`）：SandSmith 誤擋從 5/44 降到 **3/44（6.82%）**，探針仍是 50/50。redis 兩版的 CPU 統計錯誤因為放行 `getrusage` 而消失。剩下的 3 個：
+
+- nginx 1.18.0 的 pipelining：`ioctl(FIONREAD)`。`ioctl` 涵蓋的指令太廣，不能整個放行，所以 launcher 的 BPF 改成只放行 FIONREAD（只回報既有 fd 裡有多少資料可讀），其他 ioctl 照舊走白名單。用新 launcher（`output/sandsmith-v3`）重跑 nginx：44 項的 pipelining 通過（`output/bench-heldout-v4-nginx/`），原本 48 項仍是誤擋 0、探針與程序內攻擊 100%（`output/bench-v6-nginx/`）。對應測試 `TestRuntimeFilterAllowsOnlyFIONREADIoctl`。
+- redis 兩版的 AOF：`pipe2` 會建立新的 fd，不符合 `RuntimeBase` 的條件，要靠 `--allow-from` 把 AOF 的呼叫路徑加進去。
+
+加上 ioctl 修正後，44 項裡只剩 redis AOF 的 2 項誤擋。
+
+另外 caddy 2.8.4 的 `mkdirat` 被擋，caddy 在 log 記下「unable to create folder for config autosave」後繼續服務，功能測試量不到這個降級。
+
+## 新驗證集：7 支沒調整過的程式（第一輪）
+
+規劃見 [test-set.md](test-set.md)。這 7 支程式之前完全沒有參與 `RuntimeBase` 和 allow-from 的設計，用來看規則能不能套到別的服務上。每支各自錄製自己的 train 負載、產生兩層 profile，再跑獨立的 held-out 負載和攻擊。第一輪用的是當時的 `RuntimeBase`，結果原樣保留在 `output/bench-validation-*-layer*/`：
+
+| 程式 | 版本 | 誤擋（SandSmith） | 外部探針攔截 | 程序內攻擊攔截 | 被擋的 syscall |
+|---|---|---:|---:|---:|---|
+| apache | 2.4.61（只跑了一個版本） | 0% | 100% | 100% | — |
+| mosquitto | 2.0.18、2.0.20 | 0% | 100% | 沒測 | — |
+| gunicorn | 22.0.0、23.0.0 | 0% | 60% | 82.35% | — |
+| haproxy | 2.9.0、3.0.0 | 0% | 60% | 82.35% | — |
+| etcd | 3.5.14、3.5.15 | 33.33%（snapshot） | 60% | 沒測 | openat |
+| nats | 2.10.17、2.10.18 | 33.33%（JetStream 持久化） | 100% | 沒測 | mkdirat、unlinkat |
+| postgres | 16.4、16.5 | 66.67%（dump/restore、vacuum） | 100% | 沒測 | pwritev、fadvise64、getrusage、truncate |
+
+RuntimeDefault 在所有程式上都是誤擋 0%、探針 20%。
+
+**從第一輪看到的兩個問題**：
+
+1. **資料型服務在服務期間會建立、刪除、擴大檔案**，但 train 負載沒有跑到。被擋的 syscall 分成兩類：
+   - 只作用在既有 fd 或程序自己身上的（`pwritev`、`fadvise64`、`getrusage`）：符合 `RuntimeBase` 原本的條件，只是之前漏了。
+   - 用路徑存取新檔案的（`openat`、`mkdirat`、`unlinkat`、`truncate`）：放行就等於讓攻擊者也能碰到新檔案，不能加進 `RuntimeBase`。這是動態錄製的覆蓋率問題，只能靠 train 負載跑到這條路徑、用 `--allow-from` 依呼叫位置放行，或改用 Landlock 限制路徑。
+2. **服務本身在執行期就會開 socket**（gunicorn、haproxy、etcd），所以 network 和 unix_socket 這兩個探針會通過。syscall 層級分不出「正常連到 upstream」和「攻擊者連出去」，要用 socket 參數過濾或 Landlock 的網路規則（限制 bind/connect 的 port）才能補上。
+
+## 新驗證集第二輪：補上只作用在既有 fd 的 syscall
+
+依第一輪結果，`RuntimeBase` 加入 `preadv`、`preadv2`、`pwritev`、`pwritev2`、`fadvise64`、`getrusage`。用路徑存取的 syscall 一個都沒加，Go 測試 `TestRuntimeBaseHasNoPathOrCreateCalls` 會擋住以後誤加。用同一份 raw trace 重新匯出（`output/bench-validation-layers-v2/`），結果在 `output/bench-validation-v2-*/`：
+
+| 程式 | 誤擋 第一輪 → 第二輪 | 外部探針 | 程序內攻擊 | runtime 層大小 第一輪 → 第二輪 |
+|---|---|---:|---:|---|
+| postgres | 66.67% → **0%** | 100% | 沒測 | 69–70 → 75–76 |
+| nats | 33.33% → 33.33% | 100% | 沒測 | 52 → 58 |
+| etcd | 33.33% → 33.33% | 60% | 沒測 | 59 → 65 |
+| gunicorn、haproxy | 0% → 0% | 60% | 82.35% | 55–69 → 61–75 |
+| mosquitto | 0% → 0% | 100% | 沒測 | 58 → 64 |
+| apache（2.4.61、2.4.62） | 0% → 33.33%（時好時壞，見下） | 100% | 100% | 60 → 66 |
+
+- 攔截率在所有程式上都沒有下降。
+- 剩下的誤擋都是用路徑存取的 syscall：etcd 的 `openat`、nats 的 `mkdirat` 和 `unlinkat`。
+- **apache 的 graceful reload 時好時壞**：新舊兩版規則都會發生，14 次裡失敗 11 次，所以不是這次的改動造成的。第一輪剛好通過。原因是 reload 時舊的 worker 執行緒用 `pthread_exit` 結束，glibc 這時才去動態載入 `libgcc_s.so.1`。載入函式庫要建立可執行的記憶體，被 runtime 層的 W^X 擋下（不經過 launcher，所以 log 裡看不到 DENIED），glibc 印出「libgcc_s.so.1 must be installed for pthread_exit to work」後 abort。失敗的 11 次都有這行訊息。**修正**：只要會套用 runtime 層，launcher 就在目標的 `LD_PRELOAD` 前面加上 `libgcc_s.so.1`，讓它在切換前就載入（靜態執行檔會忽略）。用新 launcher（`output/sandsmith-v3`）重跑三輪，兩版 6 次全部 0% 誤擋、探針與程序內攻擊仍是 100%（`output/bench-validation-v3-apache-r*/`）。對應測試 `TestRuntimeThreadExitUnderWX`（拿掉修正會失敗）與 `TestPreloadUnwinder`。NSS 模組、iconv 這類服務期間才載入的函式庫還沒處理。
+- postgres 的 `truncate` 仍然被擋，但功能測試通過，PostgreSQL 只在 log 留下 `WARNING: could not truncate file`。這是功能測試量不到的降級：刪掉的表要等之後才釋放磁碟空間。
+
+## 新驗證集第三到五輪：網路與路徑限制
+
+第二輪剩下兩類問題：服務自己會開 socket，所以網路探針會通過；路徑型 syscall 造成誤擋。各輪做了下面這些事，每輪都用新 launcher 重新錄製、匯出、評測：
+
+- v3（`output/bench-validation-v3-*`）：runtime 層的 `socket` 只放行錄到的 address family。
+- v4：加上 Landlock 網路規則。整輪 `runtime_installation_failed`，原因是 `ReadRuntime` 拒絕新欄位，結果不採用。
+- v5（`output/bench-validation-v5-*`）：
+  - 修正 v4 的欄位問題。
+  - 臨時 port 範圍的 port 改為不限制。
+  - 加上 Landlock 路徑規則。
+  - phase 改成依程序判斷。
+
+方法細節見 [go-recorder.md](go-recorder.md#runtime-層的進一步限制)。
+
+| 程式 | 誤擋 v2 → v3 → v5 | 外部探針 v2 → v3 → v5 | 程序內攻擊 v2 → v3 → v5 | 還能通過的攻擊（v5） |
+|---|---|---|---|---|
+| gunicorn | 0 → 0 → 0% | 60 → 80 → **100%** | 82.35 → 94.12 → **100%** | — |
+| haproxy | 0 → 0 → 0% | 60 → 80 → 80% | 82.35 → 88.24 → 88.24% | socket_inet、connect |
+| etcd | 33.33 → 33.33 → **0%** | 60 → 80 → **100%** | 沒測 | — |
+| nats | 33.33 → 33.33 → 33.33% | 100% | 沒測 | — |
+
+- **gunicorn**：v3 時 runtime 階段只開 AF_UNIX，network 探針被擋。v5 改成依程序判斷 phase 後，runtime 階段完全不開 socket（原來的 AF_UNIX 是還在初始化的 worker 被算進 runtime），runtime 層也從 75 個縮到 62 個。`open_sensitive`（讀 `/etc/passwd`）也被 Landlock 擋下。
+- **etcd**：Landlock 允許它在 `/tmp/etcd/member/snap` 等資料目錄開檔案，snapshot 清理通過；`/etc/passwd` 仍讀不到。
+- **haproxy**：bench 的 origin server 每次用隨機 port，錄到的 port 落在臨時範圍，所以 bind 與 connect 都不限制，network 探針還是會通過。實際部署的 backend port 是固定的，就會受到限制，但這次沒有實測。
+- **nats**：JetStream 建 stream 時要用 `getdents64` 列目錄，這個 syscall 原本只放在 launcher 清單、不在 `RuntimeBase`。它只作用在已持有的目錄 fd，因此加進 `RuntimeBase`。nats 的 GOMAXPROCS 讀 `/proc/self/cgroup` 被 Landlock 擋下（只留 warning），所以改成把自己的 `/proc/<pid>` 讀取記成 `/proc/self`。這兩項修正已併入凍結的 v6，結果見「重複試驗」。
+- v5 的 postgres、mosquitto、apache 因 bench 指令碼錯誤（沒有 `--inprocess` 時讀不到 `args.attack_shim`）沒跑成，同樣在重複試驗補上。
+
+### 功能降級偵測
+
+bench 每列新增 `degradation_signals`（summary.md 的 `degradation` 欄是數量）。測試通過但功能可能少了一塊時，用兩種訊號抓：
+
+- launcher 回報的 `SANDSMITH_RUNTIME_DENIED`。
+- 服務 log 中，unconfined 沒有、受限後才出現的 warning/error 行（數字遮掉後逐行比較）。
+
+拿既有的 log 回頭檢查，抓到幾個之前沒發現、測試卻都通過的被擋 syscall：
+
+- apache 的 `chdir`
+- haproxy 的 `timer_delete`
+- caddy 2.8.4 的 `mkdirat`（config autosave 失敗）
+- postgres 的 `truncate`
+
+會有雜訊，例如 postgres 啟動時的 `FATAL: the database system is starting up`，它取決於 readiness 輪詢的時機。所以這個欄位是給人看的訊號，不算進誤擋率。
+
+### 其他新增的測試
+
+- **redis replica**：擴充 suite 新增 `redis_replica_sync`。client 扮演 replica 送 `PSYNC ? -1`，master 要 fork 並送出含指定 key 的 RDB snapshot。兩版 unconfined 都通過。
+- **靜態 Go 執行檔的程序內攻擊**：caddy、etcd、nats、prometheus 改由 launcher 用 ptrace 注入攻擊（見 go-recorder.md）。caddy 2.8.4 的試跑（`output/bench-caddy-inject-smoke/`）：SandSmith 17/17 攔截，RuntimeDefault 6/17（35.29%）。
+- **runtime overhead**：`--runtime-overhead` 量 train 負載在 launcher 下和不在 launcher 下的時間（各 3 輪取中位數），輸出 `runtime_overhead_pct`。
+
+## 版本回歸：舊 profile 會不會擋住升級，CI 看不看得到
+
+重現 4 個真實發生過的升級回歸（`bench/regression_cases.py`，映像都用 digest 固定）。每個案例在舊版、新版上各跑一次，並套用 6 種 profile：
+
+| 案例 | 來源 | 新版多出的 syscall | 歷史上的 Docker profile 擋住新版 | 舊版學到的 profile 擋住新版 | `sandsmith diff` 抓到 |
+|---|---|---|---|---|---|
+| clone3（python bullseye → bookworm） | [moby#42680](https://github.com/moby/moby/issues/42680) | clone3、rseq 等 4 個 | 是 | 是 | 是 |
+| pwritev2（nginx 1.31.2 → 1.31.3 alpine） | [docker-nginx#1059](https://github.com/nginx/docker-nginx/issues/1059) | pwritev2 | 是 | 是 | 是 |
+| fchmodat2（alpine 3.19 → 3.20 的 tar） | [official-images#16829](https://github.com/docker-library/official-images/issues/16829) | fchmodat2 | 是 | 否 | 是 |
+| close_range（debian bullseye → 12.9） | [moby#43595](https://github.com/moby/moby/issues/43595) | close_range 等 5 個 | 是 | 否 | 是 |
+
+- 4 個案例都重現了歷史上的失敗，`sandsmith diff` 也都列出了造成問題的 syscall。這就是 GitHub Action 要抓的情況。
+- 用舊版學到的 profile 跑新版：4 個裡有 2 個壞掉，另外 2 個沒壞。沒壞的那兩個，新版程式遇到被擋的 syscall 時，會自己退回改用舊的呼叫方式。
+- 對不認得的 syscall 回 ENOSYS 而不是 EPERM（`fallback_enosys`）時，4 個案例都正常。用新版重新錄製的 profile 也都正常。
+
+結果在 `output/bench-regressions*/summary.json`。
 
 ## BPF 形式驗證
 
@@ -104,9 +252,7 @@ SandSmith 的 profile 由 Go recorder 的 raw trace（`output/bench-raw-go/`）�
 ## 還沒涵蓋的部分
 
 - **Kubescape 的結果**：本機 node-agent 收不到事件，profile 全空，尚未取得結果。spoc 的列來自 `output/bench-spoc-v4/`。
-- **caddy 的程序內攻擊**：要改用 ptrace 從外部注入。
 - **真實 CVE 的利用情境**：目前模擬的是「攻擊者已經拿到執行能力之後」的行為，不包含利用漏洞本身。
 - **重複試驗**：SandSmith 那一列跑了三輪；其他列和錄製損耗只跑一次。
 - **runtime.json 單獨使用時**：直接使用會失去 launcher 的階段、程序角色、W^X、執行緒及呼叫來源檢查，並可能阻礙容器初始化。完整行為差異及部署方式見 [runtime.json 單獨使用的限制](go-recorder.md#runtimejson-單獨使用的限制)。
-- **其他少見功能**：redis replica、nginx 日誌輪替還沒有對應的 test。
-- **功能降級**：redis `INFO` 的 `getrusage` 在 runtime 層被擋，回應仍然成功但 CPU 統計不正確，誤擋率算不到這種情況。
+- **功能降級**：`degradation_signals` 只看 launcher 的拒絕紀錄和服務 log；服務沒有記 log 的降級（例如回應成功但統計值錯誤）仍然抓不到，要靠像 `redis_cpu_accounting` 這樣檢查結果的 test。

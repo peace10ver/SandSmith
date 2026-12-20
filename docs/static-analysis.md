@@ -36,7 +36,7 @@ bench 已加入 redis BGSAVE 測試（`background_save`）。加入前 SandSmith
 2. **依呼叫位置放行（已實作，`--allow-from FUNC=SYSCALL,...`）：** 清單外的 syscall 改回傳 `SECCOMP_RET_TRACE`，交給 launcher 判斷。call stack 上要有指定函式，而且這個 syscall 在該函式的清單裡，才放行；否則回 EPERM 並記錄。W^X 永遠不交給 launcher 判斷。
    - 每個函式只配自己的清單，所以就算攻擊者用 ROP 偽造出這個 frame，也只拿得到這份清單（redis 是 6 個，沒有 execve、socket）。
    - 清單不能直接用 SysPart 產生：SysPart 從 `rdbSaveBackground` 可達的 syscall 有 80 多個，包括 execve、socket、connect、bind（log 和 crash handler 是共用路徑）。做法是先讓功能跑一次，從 launcher 的 `SANDSMITH_RUNTIME_ALLOWED` log 取得清單，再確認清單是 SysPart 可達集合的子集。
-3. **用參數或 Landlock 縮小範圍（未做）：** 例如 `rename` 只能在資料目錄，`socket` 只能開 AF_UNIX。
+3. **用參數或 Landlock 縮小範圍（已實作）：** socket 只能開錄到的 address family，bind/connect 只能用錄到的 TCP port，路徑型 syscall 只能碰錄到的目錄。見 [go-recorder.md](go-recorder.md#runtime-層的進一步限制)。
 
 兩層必須同時放行，所以功能需要的 syscall 也要在容器層。做法是把 SysPart 清單用 `sandsmith export --base-syscalls` 併進容器層：靜態分析只放寬外層，runtime 層仍然只有錄製結果加上 `RuntimeBase`。
 
@@ -51,7 +51,25 @@ redis 的清單是 `rdbSaveBackground = clone, fsync, pipe2, rename, rt_sigactio
 
 `getrusage` 被擋，因為它不是 BGSAVE 呼叫的：測試用 `INFO` 輪詢存檔狀態，而 redis 的 `INFO` 一開頭就會呼叫 `getrusage`。它被擋下時 `INFO` 仍然會回應，只是 CPU 統計數字不正確。這是功能降級，誤擋率算不到。
 
-目前函式和清單都要手動指定；從差異清單自動推薦是下一步。
+**自動推薦（`sandsmith recommend`）：** 錄一次跑過被擋功能的 trace，對不在 runtime 白名單裡的每個 runtime syscall，取 call stack 上最近的主程式函式。redis AOF rewrite 的 trace（`output/recommend-redis-aof/`）推薦出：
+
+```
+--allow-from aofCreatePipes=pipe2
+--allow-from backgroundRewriteDoneHandler=rename,unlink
+--allow-from bioProcessBackgroundJobs=fdatasync
+--allow-from openChildInfoPipe=pipe2
+--allow-from prepareForShutdown=fdatasync
+--allow-from rewriteAppendOnlyFile=fsync,rename
+--allow-from rewriteAppendOnlyFileBackground=clone,set_robust_list   # 6.0.20 是 redisFork=clone,rt_sigaction,set_robust_list
+```
+
+- 用推薦清單取代手寫的 `rdbSaveBackground` 清單後，獨立擴充 suite 的 redis 結果如下（`output/bench-recommend-redis-{hand,recommend}/`）：
+  - 誤擋 20%→0%（AOF rewrite 通過）。
+  - 功能降級訊號 3→0。
+  - 外部探針維持 100%。
+- 推薦清單來自同一個 AOF 功能，所以這只證明流程可行，不是泛化能力的證據。
+- 推薦器不會推薦 execve、socket、ptrace 這類 syscall，會改列在 `review:` 讓人確認。
+- 手寫清單仍保留在 `bench/targets.json`，評測預設用它。
 
 ## 補覆蓋率的流程
 

@@ -1,7 +1,10 @@
 package profile
 
 import (
+	"encoding/json"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	"sandsmith/internal/recorder"
@@ -93,7 +96,87 @@ func TestLayerExport(t *testing.T) {
 
 func TestRuntimePolicyRejectsArgumentFilters(t *testing.T) {
 	data := []byte(`{"defaultAction":"SCMP_ACT_ERRNO","architectures":["SCMP_ARCH_X86_64"],"syscalls":[{"names":["read"],"action":"SCMP_ACT_ALLOW","args":[{}]}]}`)
-	if _, err := ReadRuntime(data, "x86_64"); err == nil {
+	if _, _, err := ReadRuntime(data, "x86_64"); err == nil {
 		t.Fatal("conditional rules must not be silently widened")
+	}
+}
+
+func TestRuntimeBaseHasNoPathOrCreateCalls(t *testing.T) {
+	forbidden := map[string]bool{"open": true, "openat": true, "openat2": true, "creat": true, "mkdir": true, "mkdirat": true,
+		"unlink": true, "unlinkat": true, "rename": true, "renameat": true, "renameat2": true, "truncate": true,
+		"socket": true, "connect": true, "bind": true, "execve": true, "execveat": true, "fork": true, "vfork": true, "clone3": true}
+	for _, name := range RuntimeBase {
+		if forbidden[name] {
+			t.Errorf("RuntimeBase must not include %s: it reaches resources the process does not already hold", name)
+		}
+	}
+}
+
+func TestRuntimeSocketFamilies(t *testing.T) {
+	trace := &recorder.Trace{Arch: "x86_64", RuntimeSocketFamilies: []int{2, 10},
+		NetPorts: &recorder.NetPorts{Bind: []int{8080}, Connect: []int{}, ConnectAny: true},
+		Paths:    &recorder.FilePaths{Write: []string{"/data"}, Read: []string{}}, Events: []recorder.Event{
+			{Phase: "runtime", SyscallID: 41, SyscallName: "socket", Count: 1}, {Phase: "runtime", SyscallID: 0, SyscallName: "read", Count: 1}}}
+	_, runtime, err := BuildLayers(trace, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(runtime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, families, err := ReadRuntime(data, "x86_64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(families, []int{2, 10}) || !slices.Contains(ids, 41) { // 41 = socket on x86_64
+		t.Fatalf("families %v, socket in ids %v", families, slices.Contains(ids, 41))
+	}
+	net, paths, err := ReadLandlock(data)
+	if err != nil || !reflect.DeepEqual(net, trace.NetPorts) || !reflect.DeepEqual(paths, trace.Paths) {
+		t.Fatalf("Landlock round trip: %+v %+v %v", net, paths, err)
+	}
+	if !strings.Contains(CPolicy(runtime), "SCMP_SYS(socket), 1, SCMP_A0(SCMP_CMP_EQ, 10)") {
+		t.Fatal("C policy lost the socket family condition")
+	}
+	// Older traces carry no families: socket stays unconditional.
+	trace.RuntimeSocketFamilies = nil
+	_, runtime, _ = BuildLayers(trace, nil)
+	data, _ = json.Marshal(runtime)
+	if _, families, _ := ReadRuntime(data, "x86_64"); families != nil {
+		t.Fatalf("unconditional socket must yield no families, got %v", families)
+	}
+	bad := []byte(`{"defaultAction":"SCMP_ACT_ERRNO","architectures":["SCMP_ARCH_X86_64"],"syscalls":[{"names":["socket"],"action":"SCMP_ACT_ALLOW","args":[{"index":1,"value":1,"valueTwo":0,"op":"SCMP_CMP_EQ"}]}]}`)
+	if _, _, err := ReadRuntime(bad, "x86_64"); err == nil {
+		t.Fatal("only socket arg 0 equality is supported")
+	}
+}
+
+func TestRecommendAllowFrom(t *testing.T) {
+	app := func(function string) []recorder.Frame {
+		return []recorder.Frame{{Binary: "/lib/libc.so.6", Function: "pipe2", Source: "elf"},
+			{Binary: "/bin/app", Function: function, Source: "elf"}, {Binary: "/bin/app", Function: "main", Source: "elf"}}
+	}
+	trace := &recorder.Trace{Arch: "x86_64", BinaryPath: "/bin/app", Events: []recorder.Event{
+		{Phase: "runtime", SyscallID: 0, SyscallName: "read", Count: 1, Frames: app("serve")},
+		{Phase: "runtime", SyscallID: 293, SyscallName: "pipe2", Count: 1, Frames: app("aofCreatePipes")},
+		{Phase: "runtime", SyscallID: 59, SyscallName: "execve", Count: 1, Frames: app("aofCreatePipes")},
+		{Phase: "runtime", SyscallID: 74, SyscallName: "fsync", Count: 1, Frames: app("aofFsync")},
+		{Phase: "runtime", SyscallID: 56, SyscallName: "clone", Count: 1, Frames: append([]recorder.Frame{{Binary: "/lib/libc.so.6", Function: "_Fork"}}, app("rewriteBackground")[1:]...)},
+		{Phase: "runtime", SyscallID: 56, SyscallName: "clone", Count: 1, Frames: app("startThread")},
+		{Phase: "runtime", SyscallID: 87, SyscallName: "unlink", Count: 1, Frames: app("")[:1]},
+		{Phase: "init", SyscallID: 2, SyscallName: "open", Count: 1, Frames: app("loadConfig")},
+	}}
+	policy := []byte(`{"defaultAction":"SCMP_ACT_ERRNO","architectures":["SCMP_ARCH_X86_64"],"syscalls":[{"names":["read","clone"],"action":"SCMP_ACT_ALLOW"}]}`)
+	lists, review, err := RecommendAllowFrom(trace, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]string{"aofCreatePipes": {"pipe2"}, "aofFsync": {"fsync"}, "rewriteBackground": {"clone"}}
+	if !reflect.DeepEqual(lists, want) {
+		t.Fatalf("lists %v, want %v", lists, want)
+	}
+	if len(review) != 2 || !strings.HasPrefix(review[0], "execve from aofCreatePipes") || !strings.HasPrefix(review[1], "unlink: no frame") {
+		t.Fatalf("review %v", review)
 	}
 }

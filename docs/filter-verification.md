@@ -28,10 +28,17 @@ Z3 將 syscall number、audit architecture、instruction pointer 及六個 64-bi
 - 完整 runtime 白名單語意等價，包括所有 32-bit syscall 編號及參數。
 - 非 x86-64 audit architecture 回 KILL_PROCESS。
 - `clone3` 回 ENOSYS。
+- `ioctl` 只有 cmd（低 32 位元）等於 FIONREAD 時直接放行；ioctl 不在白名單時，其他 cmd 一律回 EPERM（allow-from 模式回 TRACE）。
 - `mmap`、`mprotect` 帶 PROT_EXEC 回 EPERM。
 - `clone` 缺少 CLONE_THREAD 時，普通模式回 EPERM，allow-from 模式交由 launcher 判斷。
+- runtime profile 限制 socket family 時，family 不在清單內的 `socket` 不能直接通過；這時 socket 從下一項的危險清單移出，改由這條性質檢查。
+- 有 Landlock 路徑規則的 profile，`tools/filter-bpf` 會和 launcher 一樣加入 `recorder.LandlockPathCalls`，驗證的是實際安裝的白名單；路徑本身由 Landlock 判斷，不在 Z3 模型內。
 - 14 個危險 syscall（execve、execveat、memfd_create、socket、connect、ptrace、process_vm_readv、mount、unshare、setns、bpf、keyctl、io_uring_setup、setuid），普通模式一律回 EPERM，allow-from 模式一律回 TRACE。
 
 2026-12-20 以 `output/bench-layers-v3/` 十個 runtime profile 驗證兩種模式，20 次皆通過全部 20 個性質。將 `execve` 加入 Redis 5.0.7 的 runtime profile 進行反例測試，Z3 找到 syscall 59 的反例，工具以狀態 1 結束。詳細輸出位於 `output/filter-verification/`。
 
 驗證涵蓋實際的 runtime BPF 指令及其 return action。TRACE 後的呼叫鏈判斷、ptrace 注入是否完成、kernel BPF 驗證器、外層 OCI filter、路徑與資料權限，需由其他測試或分析處理。尤其 `--allow-from` 的最終放行結果取決於 launcher 的呼叫堆疊與函式清單。
+
+2026-12-20 加入 FIONREAD 規則後，以 `output/bench-layers-v4/` 十個 runtime profile 重新驗證兩種模式，20 次皆通過。
+
+2026-12-20 加入 socket family 後，`output/bench-validation-layers-v3/` 的 gunicorn（AF_UNIX）、haproxy（AF_INET）四個 profile 兩種模式皆通過，family 性質為 UNSAT。加入 Landlock 路徑型 syscall 後，`output/bench-validation-layers-v5/` 的八個 runtime profile 兩種模式 16 次皆通過（其中 haproxy、etcd 限制 AF_INET）。

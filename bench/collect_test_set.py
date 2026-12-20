@@ -98,6 +98,14 @@ def main():
     try:
         manifest = json.loads(MANIFEST.read_text())
         assets = list(collect_assets(manifest))
+        # Several upstream fixtures are Go tests. Establish the nested module
+        # before fetching them so even interrupted downloads stay outside the
+        # SandSmith module when running go test ./... .
+        if args.fetch:
+            args.output.mkdir(parents=True, exist_ok=True)
+        module = args.output / "go.mod"
+        if args.output.is_dir() and not module.exists():
+            module.write_text("module sandsmith-test-set-sources\n\ngo 1.23\n")
         downloaded = sum(verify_asset(args.output, path, asset, args.fetch)
                          for path, asset in assets)
     except (ValueError, OSError, KeyError) as error:

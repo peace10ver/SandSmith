@@ -37,3 +37,21 @@ func setBreakpoint(_ int, _ uint64) (*breakpoint, error) {
 func (b *breakpoint) handle(_ int) (bool, error) {
 	return false, nil
 }
+
+const syscallInstructionLength = 4
+
+func isSyscallInstruction(code []byte) bool {
+	return len(code) == 4 && uint32(code[0])|uint32(code[1])<<8|uint32(code[2])<<16|uint32(code[3])<<24 == 0xd4000001 // svc #0
+}
+
+// callPrecedes reports whether the instruction before a return address is BL or BLR.
+func callPrecedes(code []byte) bool {
+	if len(code) < 4 {
+		return false
+	}
+	c := code[len(code)-4:]
+	insn := uint32(c[0]) | uint32(c[1])<<8 | uint32(c[2])<<16 | uint32(c[3])<<24
+	return insn&0xfc000000 == 0x94000000 || insn&0xfffffc1f == 0xd63f0000
+}
+
+func shadowStackPointer(_ int) (uint64, bool) { return 0, false }

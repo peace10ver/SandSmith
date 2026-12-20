@@ -1,5 +1,5 @@
 {
-  "description": "Verified upstream source/test references and proposed local black-box workloads; none are yet registered in benchmark.py.",
+  "description": "Verified upstream source/test references and local black-box workload specifications. benchmark_target marks the adapters registered in benchmark.py.",
   "collected_on": "2026-12-20",
   "existing_development_targets": [
     "nginx",
@@ -93,7 +93,8 @@
       ],
       "phase_candidate": "Postmaster first accept/accept4; inspect child backend and inherited runtime layer before using.",
       "setup": "initdb on a writable data dir as non-root before exec postgres -D /data -p 8080 -h 0.0.0.0; use disposable DB and external psql/pgbench.",
-      "estimated_integration_hours": 5
+      "estimated_integration_hours": 5,
+      "benchmark_target": "postgres"
     },
     {
       "id": "mariadb",
@@ -253,7 +254,8 @@
       ],
       "phase_candidate": "First frontend accept; backend connect can follow phase switch. Check master/worker distinction.",
       "setup": "Run haproxy -db -f /bench/haproxy.cfg on port 8080 with two local fixture origins and a configured health check; use master-worker mode specifically for reload.",
-      "estimated_integration_hours": 4
+      "estimated_integration_hours": 4,
+      "benchmark_target": "haproxy"
     },
     {
       "id": "nats",
@@ -315,7 +317,8 @@
       ],
       "phase_candidate": "Go TCP accept4 candidate; ensure JetStream background tasks actually inherit runtime filter.",
       "setup": "Run nats-server -a 0.0.0.0 -p 8080 -js -sd /data with writable /data; client runs on host.",
-      "estimated_integration_hours": 3
+      "estimated_integration_hours": 3,
+      "benchmark_target": "nats"
     },
     {
       "id": "mosquitto",
@@ -389,7 +392,8 @@
       ],
       "phase_candidate": "First listener accept/accept4 candidate; check ready probe does not change phase differently across methods.",
       "setup": "mosquitto -c /bench/mosquitto.conf with listener 8080, local anonymous clients and persistence in writable /data; no public broker.",
-      "estimated_integration_hours": 3
+      "estimated_integration_hours": 3,
+      "benchmark_target": "mosquitto"
     },
     {
       "id": "etcd",
@@ -463,7 +467,8 @@
       ],
       "phase_candidate": "Go accept4 candidate; peer listener may trigger early, so check phase at first successful client health response.",
       "setup": "Single-node etcd with --listen-client-urls=http://0.0.0.0:8080, matching advertise URL, writable data-dir and isolated peer port.",
-      "estimated_integration_hours": 4
+      "estimated_integration_hours": 4,
+      "benchmark_target": "etcd"
     },
     {
       "id": "rabbitmq",
@@ -611,7 +616,8 @@
       ],
       "phase_candidate": "MPM worker/event first accept/accept4; verify parent and worker inheritance separately.",
       "setup": "Run httpd -DFOREGROUND -f /bench/httpd.conf as non-root on 8080, writable logs/pid and fixed MPM event.",
-      "estimated_integration_hours": 4
+      "estimated_integration_hours": 4,
+      "benchmark_target": "apache"
     },
     {
       "id": "prometheus",
@@ -821,7 +827,8 @@
       ],
       "phase_candidate": "Worker first accept; master forks/reloads independently. Validate process-role filter state.",
       "setup": "Fixed CPython 3.11 build, minimal WSGI app with GET and digest routes; gunicorn --bind 0.0.0.0:8080 --workers 2 app:application.",
-      "estimated_integration_hours": 3
+      "estimated_integration_hours": 3,
+      "benchmark_target": "gunicorn"
     },
     {
       "id": "fastify",

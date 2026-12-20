@@ -16,6 +16,22 @@
     "events"
   ],
   "properties": {
+    "net_ports": {
+      "type": "object",
+      "description": "Optional (v1.1). IPv4/IPv6 ports passed to bind and connect in any phase; the launcher turns them into a Landlock network ruleset.",
+      "additionalProperties": false,
+      "required": ["bind", "connect"],
+      "properties": {
+        "bind": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 65535 } },
+        "connect": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 65535 } }
+      }
+    },
+    "runtime_socket_families": {
+      "type": "array",
+      "description": "Optional (v1.1). Address families passed to socket() during the runtime phase; when present the runtime profile allows socket() only for these.",
+      "items": { "type": "integer", "minimum": 0 },
+      "uniqueItems": true
+    },
     "schema_version": {
       "type": "string",
       "description": "Semantic version of the trace profile schema.",

@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"syscall"
 
@@ -88,7 +89,9 @@ func record(args []string, enforcing bool) (int, error) {
 	if *output == "-" || *explainedOutput == "-" || *profileOutput == "-" {
 		stdout = os.Stderr
 	}
-	var runtimeIDs []int
+	var runtimeIDs, socketFamilies []int
+	var landlockNet *recorder.NetPorts
+	var landlockPaths *recorder.FilePaths
 	if enforcing {
 		if *runtimePath == "" {
 			return 1, errors.New("run requires --runtime-profile")
@@ -98,8 +101,11 @@ func record(args []string, enforcing bool) (int, error) {
 			return 1, err
 		}
 		architecture := map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[runtime.GOARCH]
-		runtimeIDs, err = profile.ReadRuntime(data, architecture)
+		runtimeIDs, socketFamilies, err = profile.ReadRuntime(data, architecture)
 		if err != nil {
+			return 1, err
+		}
+		if landlockNet, landlockPaths, err = profile.ReadLandlock(data); err != nil {
 			return 1, err
 		}
 	} else if *runtimePath != "" || len(allowFrom) > 0 {
@@ -110,7 +116,7 @@ func record(args []string, enforcing bool) (int, error) {
 	defer cancel()
 	trace, err := recorder.Record(ctx, recorder.Options{
 		Command: flags.Args(), Duration: *duration, TransitionSyscall: *transitionSyscall,
-		TransitionFunc: *transitionFunc, TransitionAfter: *transitionAfter, StackDepth: *stackDepth, Stdout: stdout, RuntimeSyscalls: runtimeIDs,
+		TransitionFunc: *transitionFunc, TransitionAfter: *transitionAfter, StackDepth: *stackDepth, Stdout: stdout, RuntimeSyscalls: runtimeIDs, SocketFamilies: socketFamilies, LandlockNet: landlockNet, LandlockPaths: landlockPaths,
 		AllowFrom: allowFrom,
 	})
 	if err != nil {
@@ -234,6 +240,42 @@ func diff(args []string) error {
 	}
 }
 
+func recommend(args []string) error {
+	flags := flag.NewFlagSet("recommend", flag.ContinueOnError)
+	tracePath := flags.String("trace", "", "trace of a run that exercised the rare feature")
+	runtimePath := flags.String("runtime-profile", "", "runtime profile the feature is blocked by")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if *tracePath == "" || *runtimePath == "" {
+		return errors.New("--trace and --runtime-profile are required")
+	}
+	trace, err := profile.ReadTrace(*tracePath)
+	if err != nil {
+		return err
+	}
+	policy, err := os.ReadFile(*runtimePath)
+	if err != nil {
+		return err
+	}
+	lists, review, err := profile.RecommendAllowFrom(trace, policy)
+	if err != nil {
+		return err
+	}
+	functions := make([]string, 0, len(lists))
+	for function := range lists {
+		functions = append(functions, function)
+	}
+	sort.Strings(functions)
+	for _, function := range functions {
+		fmt.Printf("--allow-from %s=%s\n", function, strings.Join(lists[function], ","))
+	}
+	for _, line := range review {
+		fmt.Fprintln(os.Stderr, "review:", line)
+	}
+	return nil
+}
+
 func explain(args []string) error {
 	flags := flag.NewFlagSet("explain", flag.ContinueOnError)
 	input := flags.String("input", "output/raw_trace.json", "raw trace JSON")
@@ -268,7 +310,7 @@ func explain(args []string) error {
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "Usage: sandsmith <record|explain|export|run|diff> [options]")
+		fmt.Fprintln(os.Stderr, "Usage: sandsmith <record|explain|export|run|diff|recommend> [options]")
 		os.Exit(1)
 	}
 	var err error
@@ -284,8 +326,10 @@ func main() {
 		err = exportProfile(os.Args[2:])
 	case "diff":
 		err = diff(os.Args[2:])
+	case "recommend":
+		err = recommend(os.Args[2:])
 	case "help", "-h", "--help":
-		fmt.Println("Usage: sandsmith <record|explain|export|run|diff> [options]")
+		fmt.Println("Usage: sandsmith <record|explain|export|run|diff|recommend> [options]")
 	default:
 		err = fmt.Errorf("unknown command %q", os.Args[1])
 	}

@@ -40,6 +40,15 @@
 | **Fastify 4.28.0 → 4.28.1** | [testing guide](https://fastify.dev/docs/latest/Guides/Testing/)、[close-pipelining tests](https://github.com/fastify/fastify/blob/4212551b3b34ca9554e4168a6a395e0d0fdd2c5f/test/close-pipelining.test.js) | Node.js JSON GET | 檔案 stream、HTTP pipelining、V8 JIT | 4 h |
 | **Envoy 1.31.0 → 1.31.1** | [integration test suite](https://github.com/envoyproxy/envoy/tree/7b8baff1758f0a584dcc3cb657b5032000bcb3d7/test/integration)、[admin API](https://www.envoyproxy.io/docs/envoy/latest/operations/admin) | HTTP proxy GET | retry、upstream 並發、TLS handshake | 6 h |
 
+**接入狀態（2026-12-20）：** 6 支都已接入 bench（`bench/<target>/`、`bench/workloads/<target>.py`、`targets.json`）。映像以官方映像 digest 固定，兩版 unconfined 下所有 held-out test 都通過。與上表不同的地方：
+
+- RabbitMQ 用 management HTTP API 操作，不實作 AMQP client。publisher confirms 改成 durable queue 加 persistent message，並在 broker 重新讀取時檢查。
+- MariaDB 以 `--skip-grant-tables` 啟動，bench 只實作最小的 MySQL 協定 client。
+- Fastify 的 test 是 file stream、HTTP pipelining、POST echo，沒有專門測 V8 JIT 的 test；JIT 是否在 phase transition 後建立可執行記憶體，要看 `degradation_signals` 與 launcher 的拒絕紀錄。
+- Jetty 與 RabbitMQ 的服務執行緒只呼叫 `accept`，不呼叫 `accept4`，所以 phase transition 設為 `accept`。Jetty 在錄製下 JVM 啟動約 55 秒，readiness 等候時間放寬到 180 秒。
+
+holdout 用凍結的 v7 規則（`output/sandsmith-v7`，sha256 前綴記在 `output/sandsmith-v7.sha`）跑三輪，結果見 [testing.md](testing.md)。
+
 預估共 34 工程小時。選擇 Jetty 與 Fastify 是為了測量 JIT 在 phase transition 後建立可執行記憶體的合法行為。SandSmith 現有 BPF 會直接拒絕 executable mmap/mprotect，應記錄實際功能結果及 errno。RabbitMQ 則可檢驗 BEAM 與多型態工作程序。這些服務的失敗也應進入指標，人工放寬或改用其他 phase 定義後的結果須另外報告。
 
 ## 上游測試資料如何取得

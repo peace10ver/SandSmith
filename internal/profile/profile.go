@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -15,8 +16,17 @@ import (
 )
 
 type syscallRule struct {
-	Names  []string `json:"names"`
-	Action string   `json:"action"`
+	Names  []string  `json:"names"`
+	Action string    `json:"action"`
+	Args   []ruleArg `json:"args,omitempty"`
+}
+
+// ruleArg is the Docker/OCI seccomp argument condition.
+type ruleArg struct {
+	Index    uint   `json:"index"`
+	Value    uint64 `json:"value"`
+	ValueTwo uint64 `json:"valueTwo"`
+	Op       string `json:"op"`
 }
 
 type DockerProfile struct {
@@ -24,6 +34,9 @@ type DockerProfile struct {
 	DefaultErrnoRet int           `json:"defaultErrnoRet"`
 	Architectures   []string      `json:"architectures"`
 	Syscalls        []syscallRule `json:"syscalls"`
+	// LandlockNet is SandSmith's own extension, read by the launcher; set only on runtime profiles.
+	LandlockNet   *recorder.NetPorts  `json:"sandsmith_landlock_net,omitempty"`
+	LandlockPaths *recorder.FilePaths `json:"sandsmith_landlock_paths,omitempty"`
 }
 
 func ReadTrace(path string) (*recorder.Trace, error) {
@@ -108,10 +121,19 @@ func Build(trace *recorder.Trace, phase string, base []string) (*DockerProfile, 
 		ordered = append(ordered, name)
 	}
 	sort.Strings(ordered)
+	rules := []syscallRule{{Names: ordered, Action: "SCMP_ACT_ALLOW"}}
+	// The serving phase gets socket() only for the address families it used.
+	if _, ok := names["socket"]; ok && phase == "runtime" && len(trace.RuntimeSocketFamilies) > 0 {
+		rules[0].Names = slices.DeleteFunc(ordered, func(name string) bool { return name == "socket" })
+		for _, family := range trace.RuntimeSocketFamilies {
+			rules = append(rules, syscallRule{Names: []string{"socket"}, Action: "SCMP_ACT_ALLOW",
+				Args: []ruleArg{{Index: 0, Value: uint64(family), Op: "SCMP_CMP_EQ"}}})
+		}
+	}
 	return &DockerProfile{
 		DefaultAction: "SCMP_ACT_ERRNO", DefaultErrnoRet: 1,
 		Architectures: []string{dockerArch},
-		Syscalls:      []syscallRule{{Names: ordered, Action: "SCMP_ACT_ALLOW"}},
+		Syscalls:      rules,
 	}, nil
 }
 

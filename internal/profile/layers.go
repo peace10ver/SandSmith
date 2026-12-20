@@ -6,6 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -20,6 +23,7 @@ var ociBaseJSON []byte
 // child enters its protected serving phase. They are not added to runtime.
 var launcherBase = []string{
 	"ptrace", "wait4", "waitid", "clone3", "getrandom", "getcwd", "getrlimit",
+	"landlock_create_ruleset", "landlock_add_rule", "landlock_restrict_self",
 	"prlimit64", "setrlimit", "gettimeofday", "madvise", "mremap", "eventfd2",
 	"epoll_create1", "epoll_ctl", "epoll_pwait", "clock_gettime", "clock_nanosleep",
 	"kill", "exit", "restart_syscall", "rseq", "getrusage", "poll", "ppoll",
@@ -38,15 +42,23 @@ var launcherBase = []string{
 // privileges or executable memory). The launcher enforces the argument limits
 // a plain Docker JSON cannot express: mmap/mprotect never executable, clone
 // threads only. Dynamic recording misses these on rare paths: large
-// allocations, contended locks, sendfile for Range, Go spawning OS threads.
+// allocations, contended locks, sendfile for Range, Go spawning OS threads,
+// vectored writes when PostgreSQL extends a table file.
+// Path-based calls (openat, mkdirat, unlinkat, truncate) stay out: they reach
+// files the process does not hold yet.
 var RuntimeBase = []string{
+	"getdents64", // lists a directory fd already held (NATS JetStream store)
+	"getcwd",     // reads its own working directory (redis error messages)
 	"brk", "mmap", "munmap", "mremap", "madvise", "mprotect", "clone", "getrandom",
 	"futex", "sched_yield", "gettid", "getpid", "rt_sigprocmask", "rt_sigreturn", "restart_syscall",
 	"sigaltstack", "tgkill", // new threads' signal stack (Go), signals to own threads (preemption, abort)
 	"wait4", // reaping the process's own children, e.g. after an allowed BGSAVE fork
 	"clock_gettime", "clock_nanosleep", "nanosleep", "gettimeofday",
-	"read", "readv", "pread64", "recvfrom", "recvmsg",
-	"write", "writev", "pwrite64", "sendto", "sendmsg", "sendfile",
+	"read", "readv", "pread64", "preadv", "preadv2", "recvfrom", "recvmsg",
+	"write", "writev", "pwrite64", "pwritev", "pwritev2", "sendto", "sendmsg", "sendfile",
+	"fadvise64",          // page-cache hint on a held fd (PostgreSQL)
+	"fsync", "fdatasync", // flush a held fd (PostgreSQL TRUNCATE, Redis BGSAVE)
+	"getrusage", // own CPU accounting (Redis INFO, PostgreSQL)
 	"lseek", "fstat", "newfstatat", "fcntl", "close", "shutdown",
 	"getsockopt", "setsockopt", "getsockname", "getpeername",
 	"epoll_wait", "epoll_pwait", "epoll_ctl", "poll", "ppoll", "exit", "exit_group",
@@ -72,6 +84,7 @@ func BuildLayers(trace *recorder.Trace, extra []string) (outer, runtime *DockerP
 	if err != nil {
 		return nil, nil, err
 	}
+	runtime.LandlockNet, runtime.LandlockPaths = trace.NetPorts, trace.Paths
 	var base struct {
 		Names []string `json:"names"`
 	}
@@ -90,8 +103,14 @@ func BuildLayers(trace *recorder.Trace, extra []string) (outer, runtime *DockerP
 func CPolicy(policy *DockerProfile) string {
 	var out strings.Builder
 	out.WriteString("/* SandSmith generated libseccomp policy. */\n#include <seccomp.h>\n#include <errno.h>\n\n#ifndef SCMP_ACT_KILL_PROCESS\n#define SCMP_ACT_KILL_PROCESS SCMP_ACT_KILL\n#endif\n\nint sandsmith_apply_seccomp(void) {\n    scmp_filter_ctx ctx = seccomp_init(SCMP_ACT_KILL_PROCESS);\n    if (ctx == NULL) return -ENOMEM;\n    int rc = 0;\n")
-	for _, name := range policy.Syscalls[0].Names {
-		fmt.Fprintf(&out, "    if ((rc = seccomp_rule_add(ctx, SCMP_ACT_ALLOW, SCMP_SYS(%s), 0)) < 0) goto done;\n", name)
+	for _, rule := range policy.Syscalls {
+		for _, name := range rule.Names {
+			if len(rule.Args) == 1 { // socket(family) equality, the only condition the exporter emits
+				fmt.Fprintf(&out, "    if ((rc = seccomp_rule_add(ctx, SCMP_ACT_ALLOW, SCMP_SYS(%s), 1, SCMP_A%d(SCMP_CMP_EQ, %d))) < 0) goto done;\n", name, rule.Args[0].Index, rule.Args[0].Value)
+				continue
+			}
+			fmt.Fprintf(&out, "    if ((rc = seccomp_rule_add(ctx, SCMP_ACT_ALLOW, SCMP_SYS(%s), 0)) < 0) goto done;\n", name)
+		}
 	}
 	out.WriteString("    rc = seccomp_load(ctx);\ndone:\n    seccomp_release(ctx);\n    return rc;\n}\n\n#ifdef SANDSMITH_POLICY_DEMO\nint main(void) { return sandsmith_apply_seccomp() < 0 ? 1 : 0; }\n#endif\n")
 	return out.String()
@@ -99,56 +118,103 @@ func CPolicy(policy *DockerProfile) string {
 
 // ReadRuntime accepts the generated simple allowlist JSON, including the old
 // Python exporter's optional comments. Reject conditional or non-allow rules.
-func ReadRuntime(data []byte, architecture string) ([]int, error) {
+// It also returns the socket address families when socket() is allowed only
+// conditionally (nil when socket is unconditional or absent).
+func ReadRuntime(data []byte, architecture string) ([]int, []int, error) {
 	var policy struct {
 		DefaultAction   string   `json:"defaultAction"`
 		DefaultErrnoRet *int     `json:"defaultErrnoRet"`
 		Architectures   []string `json:"architectures"`
 		Syscalls        []struct {
-			Names   []string `json:"names"`
-			Action  string   `json:"action"`
-			Comment string   `json:"comment,omitempty"`
+			Names   []string  `json:"names"`
+			Action  string    `json:"action"`
+			Comment string    `json:"comment,omitempty"`
+			Args    []ruleArg `json:"args,omitempty"`
 		} `json:"syscalls"`
+		LandlockNet   json.RawMessage `json:"sandsmith_landlock_net"` // read by ReadLandlock
+		LandlockPaths json.RawMessage `json:"sandsmith_landlock_paths"`
 	}
 	dec := json.NewDecoder(strings.NewReader(string(data)))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&policy); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := dec.Decode(new(any)); err != io.EOF {
-		return nil, errors.New("runtime policy must contain one JSON object")
+		return nil, nil, errors.New("runtime policy must contain one JSON object")
 	}
 	if policy.DefaultAction != "SCMP_ACT_ERRNO" || (policy.DefaultErrnoRet != nil && *policy.DefaultErrnoRet != 1) {
-		return nil, errors.New("runtime policy requires SCMP_ACT_ERRNO with EPERM")
+		return nil, nil, errors.New("runtime policy requires SCMP_ACT_ERRNO with EPERM")
 	}
 	expected := map[string]string{"x86_64": "SCMP_ARCH_X86_64", "aarch64": "SCMP_ARCH_AARCH64"}[architecture]
 	if len(policy.Architectures) != 1 || policy.Architectures[0] != expected {
-		return nil, errors.New("runtime policy architecture does not match launcher")
+		return nil, nil, errors.New("runtime policy architecture does not match launcher")
 	}
 	info, err := arch.GetInfo(architecture)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	seen := map[int]bool{}
+	families, unconditionalSocket := []int{}, false
 	for _, rule := range policy.Syscalls {
+		if len(rule.Args) > 0 {
+			arg := rule.Args[0]
+			if len(rule.Args) != 1 || len(rule.Names) != 1 || rule.Names[0] != "socket" || arg.Index != 0 || arg.Op != "SCMP_CMP_EQ" || arg.Value > math.MaxInt32 {
+				return nil, nil, errors.New("runtime policy supports conditions only as socket(family) equality")
+			}
+			families = append(families, int(arg.Value))
+		} else if slices.Contains(rule.Names, "socket") {
+			unconditionalSocket = true
+		}
 		if rule.Action != "SCMP_ACT_ALLOW" {
-			return nil, errors.New("runtime policy supports only ALLOW rules")
+			return nil, nil, errors.New("runtime policy supports only ALLOW rules")
 		}
 		for _, name := range rule.Names {
 			id, ok := info.SyscallNames[name]
 			if !ok {
-				return nil, fmt.Errorf("unknown runtime syscall %q", name)
+				return nil, nil, fmt.Errorf("unknown runtime syscall %q", name)
 			}
 			seen[id] = true
 		}
 	}
 	if len(seen) == 0 {
-		return nil, errors.New("runtime allowlist is empty")
+		return nil, nil, errors.New("runtime allowlist is empty")
 	}
 	ids := make([]int, 0, len(seen))
 	for id := range seen {
 		ids = append(ids, id)
 	}
 	sort.Ints(ids)
-	return ids, nil
+	if unconditionalSocket || len(families) == 0 {
+		return ids, nil, nil
+	}
+	sort.Ints(families)
+	return ids, slices.Compact(families), nil
+}
+
+// ReadLandlock returns the TCP ports and directories a runtime profile limits
+// the program to; each is nil when the profile carries no such data.
+func ReadLandlock(data []byte) (*recorder.NetPorts, *recorder.FilePaths, error) {
+	var policy struct {
+		LandlockNet   *recorder.NetPorts  `json:"sandsmith_landlock_net"`
+		LandlockPaths *recorder.FilePaths `json:"sandsmith_landlock_paths"`
+	}
+	if err := json.Unmarshal(data, &policy); err != nil {
+		return nil, nil, err
+	}
+	if policy.LandlockPaths != nil {
+		for _, path := range append(slices.Clone(policy.LandlockPaths.Write), policy.LandlockPaths.Read...) {
+			if !filepath.IsAbs(path) || filepath.Clean(path) != path || path == "/" ||
+				(strings.HasPrefix(path, "/proc/") && slices.Contains(policy.LandlockPaths.Write, path)) {
+				return nil, nil, fmt.Errorf("invalid Landlock path %q", path)
+			}
+		}
+	}
+	if policy.LandlockNet != nil {
+		for _, port := range append(slices.Clone(policy.LandlockNet.Bind), policy.LandlockNet.Connect...) {
+			if port < 0 || port > 65535 {
+				return nil, nil, fmt.Errorf("invalid Landlock port %d", port)
+			}
+		}
+	}
+	return policy.LandlockNet, policy.LandlockPaths, nil
 }

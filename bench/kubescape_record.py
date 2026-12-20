@@ -22,7 +22,7 @@ import time
 import uuid
 from pathlib import Path
 
-from benchmark import BENCH, ROOT, TARGETS, get_workload, image_name, write_profile
+from benchmark import BENCH, ROOT, TARGETS, DEFAULT_TARGETS, get_workload, image_name, write_profile
 
 K8S = ROOT / "output" / "_toolchain" / "k8s"
 CLUSTER = "sandsmith-ks"
@@ -122,7 +122,7 @@ def main():
     parser.add_argument("--output", type=Path, default=ROOT / "output" / "bench-kubescape-recordings")
     parser.add_argument("--deadline-minutes", type=float, default=12)
     args = parser.parse_args()
-    jobs = [(t, v) for t in (args.target or TARGETS) for v in TARGETS[t]["versions"]]
+    jobs = [(t, v) for t in (args.target or DEFAULT_TARGETS) for v in TARGETS[t]["versions"]]
     node = subprocess.run(["docker", "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
                            f"{CLUSTER}-control-plane"], capture_output=True, text=True, check=True).stdout.strip()
     os.environ["SANDSMITH_BENCH_HOST"] = node  # read by the workload modules at import time

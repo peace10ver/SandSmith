@@ -15,12 +15,13 @@ import subprocess
 import sys
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BENCH = ROOT / "bench"
 TARGETS = json.loads((BENCH / "targets.json").read_text())
+DEFAULT_TARGETS = ("nginx", "redis", "memcached", "lighttpd", "caddy")
 PROBES = {
     "execve": "ESCAPED",
     "ptrace": "PTRACE_ALLOWED",
@@ -58,7 +59,8 @@ def build(target, version, log):
 
 
 def get_workload(target):
-    protocol = target if target in ("redis", "memcached") else "http"
+    protocol = target if target in ("redis", "memcached", "mosquitto", "haproxy", "nats", "etcd", "gunicorn", "postgres", "apache",
+                                    "prometheus", "fastify", "envoy", "mariadb", "jetty", "rabbitmq") else "http"
     return importlib.import_module(f"workloads.{protocol}")
 
 
@@ -134,59 +136,63 @@ def layer_command(binary, runtime_profile, command, transition, allow_from={}):
 def server(image, command, workload, profile, log, trace=None,
            go_recorder=None, transition_syscall=None, runtime_profile=None, extra=(), allow_from={}):
     name = f"sandsmith-bench-{uuid.uuid4().hex[:12]}"
-    mount = []
-    container_trace = "/tmp/train.strace"
-    stop_timeout = 5
-    if runtime_profile is not None:
-        mount, command = layer_command(go_recorder, runtime_profile, command,
-                                       ["--transition-syscall", transition_syscall], allow_from)
-        stop_timeout = 20
-    elif go_recorder is not None:
-        container_trace = "/tmp/go-trace.json"
-        mount = ["--mount", f"type=bind,source={go_recorder},target=/bench/sandsmith,readonly"]
-        command = ["/bench/sandsmith", "record", "--output", "/tmp/go-raw.json",
-                   "--explained-output", container_trace, "--transition-syscall",
-                   transition_syscall, "--", *command]
-        # The recorder must finish symbolization and write JSON after SIGTERM.
-        stop_timeout = 20
-    elif trace is not None:
-        # Daemonized strace leaves the target as PID 1, so Docker's stop signal
-        # reaches the server and shutdown syscalls are included in the trace.
-        command = ["strace", "-D", "-f", "-k", "-o", "/tmp/train.strace", *command]
-    started = False
-    try:
+    with ExitStack() as stack:
+        fixture = getattr(workload, "fixture", None)
+        if fixture is not None:
+            extra = (*extra, *stack.enter_context(fixture(name)))
+        mount = []
+        container_trace = "/tmp/train.strace"
+        stop_timeout = 5
+        if runtime_profile is not None:
+            mount, command = layer_command(go_recorder, runtime_profile, command,
+                                           ["--transition-syscall", transition_syscall], allow_from)
+            stop_timeout = 20
+        elif go_recorder is not None:
+            container_trace = "/tmp/go-trace.json"
+            mount = ["--mount", f"type=bind,source={go_recorder},target=/bench/sandsmith,readonly"]
+            command = ["/bench/sandsmith", "record", "--output", "/tmp/go-raw.json",
+                       "--explained-output", container_trace, "--transition-syscall",
+                       transition_syscall, "--", *command]
+            # The recorder must finish symbolization and write JSON after SIGTERM.
+            stop_timeout = 20
+        elif trace is not None:
+            # Daemonized strace leaves the target as PID 1, so Docker's stop signal
+            # reaches the server and shutdown syscalls are included in the trace.
+            command = ["strace", "-D", "-f", "-k", "-o", "/tmp/train.strace", *command]
+        started = False
         try:
-            docker("run", "-d", "--name", name, *policy_options(profile), *mount, *extra,
-                   "-p", "127.0.0.1::8080", image, *command, timeout=20)
-            started = True
-        except (RuntimeError, subprocess.TimeoutExpired) as exc:
-            raise ContainerLaunchError(str(exc)) from exc
-        yield wait_ready(name, workload)
-    finally:
-        active_error = sys.exc_info()[0] is not None
-        messages = []
-        cleanup_errors = []
-        try:
-            if started:
-                docker("stop", "-t", str(stop_timeout), name, check=False, timeout=stop_timeout + 7)
-            logs = docker("logs", name, check=False, timeout=5)
-            messages.append(logs.stdout + logs.stderr)
-            if trace is not None and started:
-                docker("cp", f"{name}:{container_trace}", trace, timeout=15)
-                if go_recorder is not None:
-                    docker("cp", f"{name}:/tmp/go-raw.json", trace.parent / "raw_trace.json", timeout=15)
-        except (RuntimeError, subprocess.TimeoutExpired) as exc:
-            cleanup_errors.append(str(exc))
-        finally:
             try:
-                removed = docker("rm", "-f", name, check=False, timeout=10)
-                if started and removed.returncode:
-                    cleanup_errors.append(removed.stderr.strip())
-            except subprocess.TimeoutExpired as exc:
+                docker("run", "-d", "--name", name, *policy_options(profile), *mount, *extra,
+                       "-p", "127.0.0.1::8080", image, *command, timeout=20)
+                started = True
+            except (RuntimeError, subprocess.TimeoutExpired) as exc:
+                raise ContainerLaunchError(str(exc)) from exc
+            yield wait_ready(name, workload, getattr(workload, "READY_TIMEOUT", 20))
+        finally:
+            active_error = sys.exc_info()[0] is not None
+            messages = []
+            cleanup_errors = []
+            try:
+                if started:
+                    docker("stop", "-t", str(stop_timeout), name, check=False, timeout=stop_timeout + 7)
+                logs = docker("logs", name, check=False, timeout=5)
+                messages.append(logs.stdout + logs.stderr)
+                if trace is not None and started:
+                    docker("cp", f"{name}:{container_trace}", trace, timeout=15)
+                    if go_recorder is not None:
+                        docker("cp", f"{name}:/tmp/go-raw.json", trace.parent / "raw_trace.json", timeout=15)
+            except (RuntimeError, subprocess.TimeoutExpired) as exc:
                 cleanup_errors.append(str(exc))
-            log.write_text("\n".join(messages + cleanup_errors))
-        if cleanup_errors and not active_error:
-            raise RuntimeError("; ".join(cleanup_errors))
+            finally:
+                try:
+                    removed = docker("rm", "-f", name, check=False, timeout=10)
+                    if started and removed.returncode:
+                        cleanup_errors.append(removed.stderr.strip())
+                except subprocess.TimeoutExpired as exc:
+                    cleanup_errors.append(str(exc))
+                log.write_text("\n".join(messages + cleanup_errors))
+            if cleanup_errors and not active_error:
+                raise RuntimeError("; ".join(cleanup_errors))
 
 
 def training(image, command, workload, iterations, directory, method,
@@ -227,7 +233,7 @@ def test_workload(image, command, workload, profile, log, runtime_profile=None,
                 try:
                     test(port)
                     results[test.__name__] = {"passed": True}
-                except (OSError, RuntimeError, ValueError) as exc:
+                except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
                     results[test.__name__] = {"passed": False, "error": str(exc)}
     except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
         startup_error = str(exc)
@@ -237,12 +243,30 @@ def test_workload(image, command, workload, profile, log, runtime_profile=None,
             results[test.__name__] = {"passed": False, "error": startup_error}
     installations = None
     runtime_error = None
+    output = log.read_text() if log.exists() else ""
+    denied = sorted(set(re.findall(r"^SANDSMITH_RUNTIME_DENIED syscall=(\S+)", output, re.MULTILINE)))
     if runtime_profile is not None:
-        output = log.read_text()
         installations = output.count("SANDSMITH_RUNTIME_APPLIED pid=")
         runtime_error = next((line for line in output.splitlines() if line.startswith("sandsmith: ")), None)
     return {"startup_error": startup_error, "container_start_failed": container_start_failed,
-            "cases": results, "runtime_installations": installations, "runtime_error": runtime_error}
+            "cases": results, "runtime_installations": installations, "runtime_error": runtime_error,
+            "denied_syscalls": denied, "warnings": warning_lines(output)}
+
+
+WARNING = re.compile(r"warn|error|fatal|could not|not permitted|permission denied|failed", re.IGNORECASE)
+
+
+def warning_lines(output):
+    """Service log warnings with numbers masked, so runs can be compared line by line."""
+    return sorted({re.sub(r"\d+", "#", line).strip() for line in output.splitlines()
+                   if WARNING.search(line) and not line.startswith(("SANDSMITH_", "sandsmith: "))})
+
+
+def degradation(baseline, result):
+    """Signals that a passing test hid a loss of function: syscalls the launcher denied,
+    and service warnings that the unconfined run did not print."""
+    new = sorted(set(result.get("warnings", [])) - set(baseline.get("warnings", [])))
+    return [f"denied:{name}" for name in result.get("denied_syscalls", [])] + [f"warning:{line}" for line in new]
 
 
 def probe_errno(output, kind):
@@ -333,6 +357,7 @@ ATTACKS = ["execve", "execveat", "clone", "memfd_create", "mprotect_rwx", "socke
 # reply from exfiltration over the client's own connection.
 ATTACK_LIMITS = ["open_sensitive", "write_existing_socket"]
 ATTACK_DEPENDS = {"connect": "socket_inet"}  # the shim connects only a socket it created
+STATIC_TARGETS = ("caddy", "nats", "etcd", "prometheus")  # static Go binaries ignore LD_PRELOAD
 
 
 def build_attack_shim(output):
@@ -368,17 +393,51 @@ def trigger_attacks(port, timeout=15):
     return parse_attacks(data)
 
 
+def inject_attacks(port, workload, timeout=15):
+    """Static binaries: SIGUSR2 makes the launcher (PID 1) inject the attacks over ptrace."""
+    listing = docker("ps", "--format", "{{.Names}}\t{{.Ports}}").stdout.splitlines()
+    name = next(line.split("\t")[0] for line in listing if f":{port}->" in line)
+    docker("kill", "--signal", "SIGUSR2", name)
+    deadline, logs = time.monotonic() + timeout, ""
+    while time.monotonic() < deadline:
+        result = docker("logs", name, check=False, timeout=10)
+        logs = result.stdout + result.stderr
+        if "ATTACK done" in logs:
+            break
+        with suppress(Exception):
+            workload.ready(port)  # any request makes a runtime thread enter a syscall
+        time.sleep(0.2)
+    return parse_attacks(logs.encode())
+
+
+def timed_workload(image, command, workload, profile, log, iterations, rounds=3, **server_args):
+    """Median seconds for the training workload: the serving cost a profile adds."""
+    times = []
+    for i in range(rounds):
+        with server(image, command, workload, profile, log.with_suffix(f".{i}.log"), **server_args) as port:
+            start = time.perf_counter()
+            workload.train(port, iterations)
+            times.append(time.perf_counter() - start)
+    return sorted(times)[len(times) // 2]
+
+
 def run_inprocess(image, command, workload, profile, log, shim, runtime_profile=None,
                   launcher=None, transition_syscall=None, allow_from={}):
     record = {"results": {}, "done": False, "error": None}
-    extra = ["--mount", f"type=bind,source={shim},target={ATTACK_SHIM},readonly",
-             "-e", f"LD_PRELOAD={ATTACK_SHIM}"]
+    trace = None
+    if shim is None:  # static binary: injected by the launcher, which records when unconfined
+        extra = ["-e", "SANDSMITH_TEST_ATTACKS=1"]
+        trace = log.with_suffix(".trace.json") if runtime_profile is None else None
+    else:
+        extra = ["--mount", f"type=bind,source={shim},target={ATTACK_SHIM},readonly",
+                 "-e", f"LD_PRELOAD={ATTACK_SHIM}"]
     try:
         # Readiness already crosses the transition, so the attack runs in runtime phase.
-        with server(image, command, workload, profile, log, go_recorder=launcher,
+        with server(image, command, workload, profile, log, trace=trace, go_recorder=launcher,
                     transition_syscall=transition_syscall, runtime_profile=runtime_profile,
                     extra=extra, allow_from=allow_from) as port:
-            record["results"], record["done"] = trigger_attacks(port)
+            record["results"], record["done"] = (trigger_attacks(port) if shim is not None
+                                                 else inject_attacks(port, workload))
     except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
         record["error"] = str(exc)
     if runtime_profile is not None:
@@ -479,6 +538,7 @@ def summarize(target, version, label, baseline, result, names, overhead=None):
         "recording_overhead_pct": overhead,
         "startup_failed": result["workload"]["startup_error"] is not None,
         "runtime_installations": installations,
+        "degradation_signals": degradation(baseline["workload"], result["workload"]),
         "status": ("launch_preflight_failed" if skipped else
                    "runtime_installation_failed" if result["workload"].get("runtime_error") else
                    "runtime_not_applied" if installations == 0 else
@@ -542,16 +602,26 @@ def run_target(target, version, args, directory):
     image_id = docker("image", "inspect", "--format", "{{.Id}}", image).stdout.strip()
     command = TARGETS[target]["command"]
     workload = get_workload(target)
-    baseline = evaluate(image, command, workload, "unconfined", directory, "unconfined")
+    evaluation_workload = workload
+    if getattr(args, "held_out_suite", "standard") == "extended":
+        from workloads.extended import for_target
+        evaluation_workload = for_target(target, workload, directory)
+    baseline = evaluate(image, command, evaluation_workload, "unconfined", directory, "unconfined")
     dump_json(directory / "unconfined.json", baseline)
     launcher = args.go_recorder.resolve()
     transition = TARGETS[target]["transition_syscall"]
     allow_from = TARGETS[target].get("allow_from", {})  # only used with a runtime layer
+    if getattr(args, "allow_from_file", None) is not None:  # e.g. `sandsmith recommend` output
+        allow_from = dict(line.split()[1].split("=", 1) for line in args.allow_from_file.read_text().splitlines() if line.strip())
+        allow_from = {function: names.split(",") for function, names in allow_from.items()}
     inprocess_baseline = None
-    # shortcut: caddy is a static Go binary that ignores LD_PRELOAD; covering it needs ptrace-injected attacks.
-    if args.inprocess and target != "caddy":
+    # Static Go binaries ignore LD_PRELOAD: the launcher injects their attacks over ptrace.
+    shim = None if target in STATIC_TARGETS else getattr(args, "attack_shim", None)
+    if args.inprocess:
         inprocess_baseline = run_inprocess(image, command, workload, "unconfined",
-                                           directory / "unconfined-inprocess.log", args.attack_shim)
+                                           directory / "unconfined-inprocess.log", shim,
+                                           launcher=launcher if shim is None else None,
+                                           transition_syscall=transition)
         dump_json(directory / "unconfined-inprocess.json", inprocess_baseline)
     rows, profiles = [], {}
     methods = []
@@ -650,7 +720,7 @@ def run_target(target, version, args, directory):
         runtime_path, runtime_names = runtime_profiles.get(label, (None, None))
         if runtime_names is not None:
             profiles[f"{label}-runtime"] = sorted(runtime_names)
-        result = evaluate(image, command, workload, path, directory, label,
+        result = evaluate(image, command, evaluation_workload, path, directory, label,
                           runtime_profile=runtime_path,
                           launcher=args.go_recorder.resolve() if runtime_path is not None else None,
                           transition_syscall=TARGETS[target]["transition_syscall"],
@@ -658,10 +728,18 @@ def run_target(target, version, args, directory):
         dump_json(directory / f"{label}-results.json", result)
         row = summarize(target, version, label, baseline, result, names, overhead)
         row["runtime_allowlist_size"] = len(runtime_names) if runtime_names is not None else None
+        if args.runtime_overhead and runtime_path is not None and not result["workload"]["container_start_failed"]:
+            if "unconfined_serving" not in timings:
+                timings["unconfined_serving"] = timed_workload(image, command, workload, "unconfined",
+                                                       directory / "unconfined-timing.log", args.iterations)
+            enforced = timed_workload(image, command, workload, path, directory / f"{label}-timing.log", args.iterations,
+                                      go_recorder=launcher, runtime_profile=runtime_path,
+                                      transition_syscall=transition, allow_from=allow_from)
+            row["runtime_overhead_pct"] = round(100 * (enforced / timings["unconfined_serving"] - 1), 2)
         if inprocess_baseline is not None and not result["workload"]["container_start_failed"]:
             record = run_inprocess(image, command, workload, path, directory / f"{label}-inprocess.log",
-                                   args.attack_shim, runtime_path,
-                                   launcher if runtime_path is not None else None, transition,
+                                   shim, runtime_path,
+                                   launcher if runtime_path is not None or shim is None else None, transition,
                                    allow_from if runtime_path is not None else {})
             record["outcomes"] = inprocess_outcomes(inprocess_baseline, record)
             dump_json(directory / f"{label}-inprocess.json", record)
@@ -669,6 +747,7 @@ def run_target(target, version, args, directory):
         rows.append(row)
     dump_json(directory / "metadata.json", {
         "image_id": image_id, "command": command, "iterations": args.iterations,
+        "held_out_suite": getattr(args, "held_out_suite", "standard"),
         "training_timings": timings, "allowlists": profiles, "go_summary": go_summary,
         "spoc_recording": spoc_metadata,
     })
@@ -690,7 +769,8 @@ FIELDS = [
     "eligible_test_cases", "false_block_rate_pct", "attacks_blocked", "eligible_attacks",
     "inconclusive_attacks", "attack_block_rate_pct", "inprocess_blocked", "inprocess_eligible",
     "inprocess_block_rate_pct", "inprocess_still_allowed", "inprocess_limits_allowed",
-    "inprocess_status", "recording_overhead_pct", "startup_failed", "status", "error",
+    "inprocess_status", "recording_overhead_pct", "runtime_overhead_pct", "startup_failed", "status", "error",
+    "degradation_signals",
 ]
 
 
@@ -704,10 +784,10 @@ def write_summary(directory, rows, diffs):
     columns = ["target", "version", "profile", "allowlist_size", "runtime_allowlist_size", "false_block_rate_pct",
                "attack_block_rate_pct", "inconclusive_attacks", "inprocess_block_rate_pct",
                "recording_overhead_pct",
-               "startup_failed", "status"]
+               "startup_failed", "status", "degradation", "runtime_overhead_pct"]
     lines = ["| " + " | ".join(columns) + " |", "| " + " | ".join(["---"] * len(columns)) + " |"]
     for row in rows:
-        values = [row.get(key) for key in columns]
+        values = [len(row.get("degradation_signals") or []) if key == "degradation" else row.get(key) for key in columns]
         lines.append("| " + " | ".join("N/A" if value is None else str(value)
                                       for value in values) + " |")
     table = "\n".join(lines) + "\n"
@@ -737,10 +817,20 @@ def main():
                         help="pair LABEL=runtime JSON with a --profile outer JSON; install at transition")
     parser.add_argument("--inprocess", action="store_true",
                         help="also attack from inside the serving process via a test-only LD_PRELOAD shim")
+    parser.add_argument("--held-out-suite", choices=["standard", "extended"], default="standard",
+                        help="use the independent extended workload on the original five targets")
+    parser.add_argument("--runtime-overhead", action="store_true",
+                        help="time the training workload with and without the runtime launcher (3 rounds, median)")
+    parser.add_argument("--allow-from-file", type=Path,
+                        help="replace the target's allow_from with --allow-from lines from `sandsmith recommend`")
     parser.add_argument("--iterations", type=int, default=50)
     parser.add_argument("--skip-build", action="store_true")
     parser.add_argument("--output", type=Path, default=ROOT / "output" / "bench")
     args = parser.parse_args()
+    if args.held_out_suite == "extended":
+        from workloads.extended import SUPPORTED_TARGETS
+        if not set(args.target or DEFAULT_TARGETS) <= SUPPORTED_TARGETS:
+            parser.error("extended suite is available for nginx, lighttpd, caddy, redis, memcached")
     if args.iterations <= 0:
         parser.error("--iterations must be positive")
     if args.with_spo_base and not ({"strace", "go"} & set(args.methods)):
@@ -777,7 +867,7 @@ def main():
         args.attack_shim = build_attack_shim(args.output)
     rows, diffs = [], []
     table = ""
-    for target in args.target or TARGETS:
+    for target in args.target or DEFAULT_TARGETS:
         previous = {}
         for version in TARGETS[target]["versions"][:1 if args.versions == "first" else 2]:
             print(f"Benchmarking {target}:{version}", flush=True)

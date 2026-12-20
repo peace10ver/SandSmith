@@ -12,11 +12,25 @@ from types import SimpleNamespace
 from workloads import http as http_workload
 from benchmark import allowed_names, probe_outcome, summarize, trace_names, write_profile, spoc_methods
 from benchmark import attack_outcome, inprocess_outcomes, inprocess_summary, parse_attacks
+from benchmark import degradation, warning_lines
 import errno
 from spoc_record import container_command
 
 
 class BenchmarkTests(unittest.TestCase):
+    def test_degradation_reports_denials_and_only_new_warnings(self):
+        baseline_log = "2026-12-20 10:00:01 [1] WARNING: disk is slow\nready\n"
+        confined_log = ("SANDSMITH_RUNTIME_DENIED syscall=truncate errno=1\n"
+                        "2026-12-20 11:22:33 [9] WARNING: disk is slow\n"
+                        "2026-12-20 11:22:34 [9] WARNING: could not truncate file \"base/5/1\"\n"
+                        "sandsmith: launcher noise is not service output\n")
+        baseline = {"warnings": warning_lines(baseline_log), "denied_syscalls": []}
+        confined = {"warnings": warning_lines(confined_log), "denied_syscalls": ["truncate"]}
+        signals = degradation(baseline, confined)
+        self.assertEqual(signals[0], "denied:truncate")
+        self.assertEqual(len(signals), 2)  # the masked "disk is slow" line matches the baseline
+        self.assertIn("could not truncate", signals[1])
+
     def test_strace_parser_counts_syscall_entries(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "train.strace"

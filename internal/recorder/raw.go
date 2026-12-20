@@ -22,6 +22,10 @@ type RawTrace struct {
 	DurationSec    float64     `json:"duration_sec"`
 	MemoryMaps     []MemoryMap `json:"memory_maps"`
 	Events         []RawEvent  `json:"events"`
+	// RuntimeSocketFamilies is optional (schema 1.1); absent in older traces.
+	RuntimeSocketFamilies []int      `json:"runtime_socket_families,omitempty"`
+	NetPorts              *NetPorts  `json:"net_ports,omitempty"`
+	Paths                 *FilePaths `json:"paths,omitempty"`
 }
 
 type MemoryMap struct {
@@ -98,6 +102,7 @@ func (t *Trace) Raw() (*RawTrace, error) {
 		SchemaVersion: "1.0.0", RecordedAt: time.Now().UTC().Format(time.RFC3339Nano),
 		Arch: t.Arch, KernelRelease: t.KernelRelease, BinaryPath: t.BinaryPath, PID: t.PID,
 		DurationSec: t.DurationSec, MemoryMaps: []MemoryMap{}, Events: []RawEvent{},
+		RuntimeSocketFamilies: t.RuntimeSocketFamilies, NetPorts: t.NetPorts, Paths: t.Paths,
 	}
 	if t.Transition.Method != "none" {
 		value := t.Transition.Value
@@ -159,6 +164,7 @@ func ExplainRaw(raw *RawTrace) (*Trace, error) {
 		SchemaVersion: "2.0.0", Backend: "ptrace", RecordedAt: raw.RecordedAt, Arch: raw.Arch,
 		KernelRelease: raw.KernelRelease, BinaryPath: raw.BinaryPath, PID: raw.PID,
 		DurationSec: raw.DurationSec, Events: []Event{}, Transition: Transition{Method: "none"},
+		RuntimeSocketFamilies: raw.RuntimeSocketFamilies, NetPorts: raw.NetPorts, Paths: raw.Paths,
 	}
 	if raw.TransitionFunc != nil {
 		t.Transition = Transition{Method: "legacy", Value: *raw.TransitionFunc}

@@ -12,7 +12,7 @@ import time
 import uuid
 from pathlib import Path
 
-from benchmark import ROOT, TARGETS, allowed_names, docker, get_workload, image_name, training, wait_ready
+from benchmark import ROOT, TARGETS, DEFAULT_TARGETS, allowed_names, docker, get_workload, image_name, training, wait_ready
 
 # The SPO recorder needs the capabilities in its published security model,
 # plus SETUID/SETGID to launch the target as nobody and KILL to forward signals.
@@ -223,7 +223,7 @@ def main():
     ensure_directory(args.output, owner)
     write_metadata(args.output / "recorder.json", recorder, owner)
     passed = True
-    for target in args.target or TARGETS:
+    for target in args.target or DEFAULT_TARGETS:
         for version in TARGETS[target]["versions"][:1 if args.versions == "first" else 2]:
             try:
                 passed = run_target(target, version, args, recorder, owner) and passed
