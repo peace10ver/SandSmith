@@ -3,7 +3,10 @@
 package recorder
 
 import (
+	"os"
+	"os/exec"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -52,5 +55,47 @@ func TestColorAttack(t *testing.T) {
 		if got := colorAttack(line, false); got != line {
 			t.Errorf("uncolored %q changed to %q", line, got)
 		}
+	}
+}
+
+func TestExitingThread(t *testing.T) {
+	if exiting(os.Getpid()) {
+		t.Fatal("a running process counts as exiting")
+	}
+	cmd := exec.Command("true")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid := cmd.Process.Pid
+	for deadline := time.Now().Add(5 * time.Second); !exiting(pid); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) { // unreaped, the child stays a zombie
+			t.Fatal("an exited child is not reported as exiting")
+		}
+	}
+	cmd.Wait() //nolint:errcheck
+	if !exiting(pid) {
+		t.Fatal("a reaped process is not reported as exiting")
+	}
+}
+
+func TestHoldWhileConfining(t *testing.T) {
+	sv := &supervisor{held: map[int][]seccompNotif{7: {}}}
+	if sv.hold(8, seccompNotif{ID: 1}) {
+		t.Fatal("held a call from a process that is not being confined")
+	}
+	if !sv.hold(7, seccompNotif{ID: 2}) || !sv.hold(7, seccompNotif{ID: 3}) {
+		t.Fatal("served a call while its process is being confined")
+	}
+	if got := sv.held[7]; len(got) != 2 || got[0].ID != 2 || got[1].ID != 3 {
+		t.Fatalf("held = %+v", got)
+	}
+}
+
+func TestIOWorkerStat(t *testing.T) {
+	// /proc/<tid>/stat of an iou-wrk thread (flags 0x40400050 has PF_IO_WORKER 0x10) and of a normal thread.
+	worker := "355 (iou-wrk-351) S 1 14 14 0 -1 1077936208 0 0 0 0"
+	thread := "351 (mariadbd) S 1 14 14 0 -1 1077936192 0 0 0 0"
+	if !ioWorkerStat(worker) || ioWorkerStat(thread) || ioWorkerStat("") {
+		t.Fatal("PF_IO_WORKER misread")
 	}
 }

@@ -894,3 +894,24 @@ int main(void) {
 		t.Fatalf("unconfined attacks should run and succeed:\n%s", results)
 	}
 }
+
+func TestRuleDir(t *testing.T) {
+	for _, c := range []struct {
+		path, want string
+		write, ok  bool
+	}{
+		{"/bench/www/index.html", "/bench/www", false, true},
+		{"/etc/localtime", "/etc/localtime", false, true}, // not /etc: that would expose /etc/passwd
+		{"/etc/ssl/certs/ca.pem", "/etc/ssl/certs", false, true},
+		{"/etc/app.conf.tmp", "/etc", true, true},
+		{"/dev/null", "/dev/null", true, true},
+		{"/proc/self/stat", "/proc/self", false, true},
+		{"/proc/1/stat", "", false, false},
+		{"/data", "", true, false},
+	} {
+		got, ok := ruleDir(c.path, c.write)
+		if got != c.want || ok != c.ok {
+			t.Errorf("ruleDir(%q, %v) = %q, %v; want %q, %v", c.path, c.write, got, ok, c.want, c.ok)
+		}
+	}
+}

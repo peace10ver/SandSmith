@@ -131,22 +131,34 @@ func recordPath(paths *FilePaths, pid, tgid int, name string, args [6]uint64, ru
 			path = "/proc/self/" + strings.TrimPrefix(path, prefix)
 		}
 	}
-	dir := filepath.Dir(path)
-	switch {
-	case strings.HasPrefix(path, "/dev/shm/") || strings.HasPrefix(path, "/dev/mqueue/"):
-		// tmpfs directories with per-run names (PostgreSQL.<random>): keep the directory
-	case strings.HasPrefix(path, "/dev/"):
-		dir = path // a device node, not the whole /dev
-	case strings.HasPrefix(path, "/proc/self/") && !write:
-		// own process state (cgroup, maps, stat); never writable: /proc/self/mem would bypass W^X
-	case dir == "/" || strings.HasPrefix(path, "/proc/") || strings.HasPrefix(path, "/sys/"):
-		return // too broad, another process, or kernel state
+	dir, ok := ruleDir(path, write)
+	if !ok {
+		return
 	}
 	if write {
 		paths.Write = insertSortedString(paths.Write, dir)
 	} else {
 		paths.Read = insertSortedString(paths.Read, dir)
 	}
+}
+
+// ruleDir is the path a Landlock rule grants for one access: usually the
+// parent directory, so content files that training did not touch still work.
+func ruleDir(path string, write bool) (string, bool) {
+	dir := filepath.Dir(path)
+	switch {
+	case strings.HasPrefix(path, "/dev/shm/") || strings.HasPrefix(path, "/dev/mqueue/"):
+		// tmpfs directories with per-run names (PostgreSQL.<random>): keep the directory
+	case strings.HasPrefix(path, "/dev/"):
+		dir = path // a device node, not the whole /dev
+	case dir == "/etc" && !write:
+		dir = path // a file read while serving (localtime, resolv.conf), not passwd and the rest of /etc
+	case strings.HasPrefix(path, "/proc/self/") && !write:
+		// own process state (cgroup, maps, stat); never writable: /proc/self/mem would bypass W^X
+	case dir == "/" || strings.HasPrefix(path, "/proc/") || strings.HasPrefix(path, "/sys/"):
+		return "", false // too broad, another process, or kernel state
+	}
+	return dir, true
 }
 
 // readString reads a NUL-terminated string from tracee memory. Chunks stop at

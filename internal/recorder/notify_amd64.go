@@ -125,7 +125,8 @@ type supervisor struct {
 	handled    uint64
 
 	mu            sync.Mutex
-	procs         map[int]procPhase // thread group -> phase
+	procs         map[int]procPhase      // thread group -> phase
+	held          map[int][]seccompNotif // thread group being confined -> its calls, answered once it is
 	anyRuntime    bool
 	installations int
 	reported      map[string]bool
@@ -239,6 +240,9 @@ func (sv *supervisor) phase(tid, number int) (tgid int, serving, confine bool, e
 	}
 	if !current.runtime && (number == sv.transition || (sv.after > 0 && time.Since(sv.start) >= sv.after)) {
 		current.runtime, confine = true, sv.rules != nil
+		if confine {
+			sv.held[tgid] = []seccompNotif{}
+		}
 		sv.anyRuntime = true
 		sv.installations++
 		fmt.Fprintf(os.Stderr, "SANDSMITH_RUNTIME_APPLIED pid=%d\n", tgid)
@@ -258,10 +262,30 @@ func (sv *supervisor) confine(tgid int, start string) {
 	sv.reap.Lock()
 	err := sv.confineThreads(tgid)
 	sv.reap.Unlock()
-	if err != nil && startTime(tgid) == start { // a process that exited meanwhile needs nothing
+	defer func() { // answer the held calls; ones whose caller confine interrupted get ENOENT
+		sv.mu.Lock()
+		held := sv.held[tgid]
+		delete(sv.held, tgid)
+		sv.mu.Unlock()
+		for _, n := range held {
+			sv.handle(n)
+		}
+	}()
+	if err != nil && startTime(tgid) == start && !exiting(tgid) { // a process that exited meanwhile needs nothing
 		fmt.Fprintf(os.Stderr, "SANDSMITH_LANDLOCK_FAILED pid=%d error=%v\n", tgid, err)
 		unix.Kill(-sv.root, unix.SIGKILL) //nolint:errcheck
 	}
+}
+
+// hold queues a call from a process that is being confined.
+func (sv *supervisor) hold(tgid int, n seccompNotif) bool {
+	sv.mu.Lock()
+	defer sv.mu.Unlock()
+	queue, confining := sv.held[tgid]
+	if confining {
+		sv.held[tgid] = append(queue, n)
+	}
+	return confining
 }
 
 func (sv *supervisor) confineThreads(tgid int) error {
@@ -280,6 +304,9 @@ func (sv *supervisor) confineThreads(tgid int) error {
 				continue
 			}
 			fresh, done[tid] = true, true
+			if ioWorker(tid) {
+				continue
+			}
 			info, err := seizeToEntry(tid)
 			if errors.Is(err, errThreadGone) {
 				continue
@@ -325,11 +352,14 @@ func (sv *supervisor) handle(n seccompNotif) {
 		return
 	}
 	tgid, inRuntime, confine, err := sv.phase(int(n.Pid), number)
-	if confine {
-		// Unanswered, the caller waits until confine interrupts it, confines
-		// it and replays this call, which is then judged as serving.
+	if err == nil && sv.hold(tgid, n) {
+		// Unanswered until every thread is confined: a caller that confine
+		// interrupts replays its call, which must not be served (accept a
+		// connection for a thread still without Landlock) before then.
 		// Not on a worker: the injected calls need the workers.
-		go sv.confine(tgid, startTime(tgid))
+		if confine {
+			go sv.confine(tgid, startTime(tgid))
+		}
 		return
 	}
 	v := denyCall // the caller vanished or is unreadable: fail closed
@@ -581,7 +611,7 @@ func Enforce(ctx context.Context, options Options) (*Trace, error) {
 		allowed: map[int]bool{}, transition: -1, after: options.TransitionAfter, start: start,
 		allowFrom: map[string]map[int]bool{}, names: info.SyscallNumbers, launcher: os.Getpid(),
 		rules: rules, handled: handled,
-		procs: map[int]procPhase{}, reported: map[string]bool{}, symbolizer: newSymbolizer(),
+		procs: map[int]procPhase{}, held: map[int][]seccompNotif{}, reported: map[string]bool{}, symbolizer: newSymbolizer(),
 	}
 	defer sv.symbolizer.close()
 	for _, number := range numbers {
@@ -767,16 +797,61 @@ func (sv *supervisor) attack(root int) ([]string, error) {
 
 var errThreadGone = errors.New("thread exited")
 
+// exiting reports whether a thread is gone or a zombie (state Z or X).
+func exiting(tid int) bool {
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", tid))
+	if err != nil {
+		return true
+	}
+	end := strings.LastIndexByte(string(data), ')')
+	state := strings.Fields(string(data[end+1:]))
+	return end < 0 || len(state) == 0 || state[0] == "Z" || state[0] == "X"
+}
+
+// ioWorker reports an io_uring worker (PF_IO_WORKER): a kernel thread listed
+// among the process's tasks that never enters a syscall from user space, so
+// seizing it to a syscall entry would wait forever.
+// shortcut: its credentials come from the thread that started the ring, so a
+// ring set up before the transition serves file requests without Landlock;
+// deny io_uring_setup and io_uring_enter in the runtime layer when that matters.
+func ioWorker(tid int) bool {
+	data, _ := os.ReadFile(fmt.Sprintf("/proc/%d/stat", tid))
+	return ioWorkerStat(string(data))
+}
+
+func ioWorkerStat(stat string) bool {
+	fields := strings.Fields(stat[strings.LastIndexByte(stat, ')')+1:])
+	if len(fields) < 7 {
+		return false
+	}
+	flags, err := strconv.ParseUint(fields[6], 10, 64)
+	return err == nil && flags&0x10 != 0 // PF_IO_WORKER
+}
+
+// statusSummary names a thread for error messages: why ptrace may refuse it.
+func statusSummary(tid int) string {
+	data, _ := os.ReadFile(fmt.Sprintf("/proc/%d/status", tid))
+	var fields []string
+	for _, line := range strings.Split(string(data), "\n") {
+		for _, key := range []string{"Name:", "PPid:", "TracerPid:", "Uid:"} {
+			if strings.HasPrefix(line, key) {
+				fields = append(fields, strings.Join(strings.Fields(line), " "))
+			}
+		}
+	}
+	return strings.Join(fields, ", ")
+}
+
 // seizeToEntry attaches to a thread with PTRACE_SEIZE and runs it to its
 // next syscall entry, where calls can be injected and the original replayed.
 // A blocked call is interrupted and restarted. The caller detaches, on the
 // same OS thread, and holds sv.reap so the reaper cannot take the stops.
 func seizeToEntry(tid int) (syscallInfo, error) {
 	if _, _, errno := unix.Syscall6(unix.SYS_PTRACE, unix.PTRACE_SEIZE, uintptr(tid), 0, unix.PTRACE_O_TRACESYSGOOD, 0, 0); errno != 0 {
-		if errno == unix.ESRCH {
+		if errno == unix.ESRCH || (errno == unix.EPERM && exiting(tid)) { // the kernel refuses exiting tasks with EPERM
 			return syscallInfo{}, errThreadGone
 		}
-		return syscallInfo{}, fmt.Errorf("seize %d: %w", tid, errno)
+		return syscallInfo{}, fmt.Errorf("seize %d (%s): %w", tid, statusSummary(tid), errno)
 	}
 	if _, _, errno := unix.Syscall6(unix.SYS_PTRACE, unix.PTRACE_INTERRUPT, uintptr(tid), 0, 0, 0, 0); errno != 0 {
 		return syscallInfo{}, fmt.Errorf("interrupt %d: %w", tid, errno)
