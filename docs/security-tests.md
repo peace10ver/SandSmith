@@ -61,7 +61,12 @@ v0.8.4 修了 #5 的一個退步：v0.8.3 的錄製器把服務開始後**任何
 - **被劫持的 parent 仍能讀檔、送 UDP。** #5 只擋執行新程式。TCP 的 bind／connect 由 launcher 在啟動前套用的 Landlock 網路規則限制，整棵程序樹都適用；但初始化中的程序沒有路徑規則，能讀容器裡的任何檔案，UDP 也不受 Landlock 管。master 啟動時本來就讀 `/etc/passwd`（`User nobody`），重新執行自己時又要重讀，所以替它加路徑規則的效果有限，還沒做。
 - **正常會執行程式的服務**：見上面 RCE 的說明。Landlock 的執行權限可以做成路徑白名單（只准 `/usr/bin/convert`），v0.8.0 試過在 exec 前套用 Landlock 但破壞了啟動流程，還沒做。
 - **io_uring 開檔不會被錄到**：ring 上的操作不經過 ptrace，用 `--allow-io-uring` 的程式若在服務時經 ring 開新檔案，路徑不在 Landlock 規則裡，會被誤擋。MariaDB 只用 ring 讀寫已開的 fd，不受影響（而且預設已不用 io_uring）。
-- **初始化中的程序在 signal 密集時可能收到 EINTR（v0.8.1 起就有）。** 不在 runtime 白名單的 syscall 要等 launcher 回覆；通知排隊、launcher 還沒收走的空窗裡如果收到 signal，kernel 讓這個 syscall 回 EINTR（signal handler 沒有 SA_RESTART 時）。`umask` 這類本來不會失敗的呼叫，程式通常不處理錯誤。gunicorn 設 `--max-requests 100` 加壓測時 worker 每秒重生多次，arbiter 不斷收到 SIGCHLD，60 秒內就因 `os.umask` 失敗而退出（v0.8.1 是 EINTR，v0.8.3 是殘留的 EAGAIN）。Docker、SPO、Kubescape 在 kernel 內判斷，沒有這個問題。`SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV` 只保護 launcher 收走之後的等待，空窗本身關不掉；根治要讓初始化中的程序完全不經過 launcher（服務中的程序在切換時另外注入一層 kernel 內判斷的 filter），代價是 kernel 內的拒絕不會再印 `SANDSMITH_RUNTIME_DENIED`。
+- **初始化中的程序在 signal 密集時可能收到 EINTR（v0.8.1 起就有，v0.8.5 緩解）。** 不在 runtime 白名單的 syscall 要等 launcher 回覆，等待中收到 signal 時，kernel 讓這個 syscall 回 EINTR（signal handler 沒有 SA_RESTART 時）。`umask`、`fork` 這類本來不會回 EINTR 的呼叫，程式通常不處理這個錯誤。gunicorn 設 `--max-requests 100` 加壓測時，worker 每秒重生多次，arbiter 不斷收到 SIGCHLD，v0.8.4 在 60 秒內就因 `os.umask` 失敗退出（約 84 個 worker）。v0.8.5 做了三件事：
+  - filter 加上 `SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV`：launcher 收走之後，只有致命 signal 能打斷等待；
+  - 切換時注入 Landlock 前，先對執行緒送 PTRACE_INTERRUPT，再把它被暫扣的呼叫回覆 ERESTARTSYS，kernel 在停下後自動重新執行（等待不能被中斷之後，ptrace 也停不下它）；
+  - `umask` 與 `getuid` 等身分查詢放進 RuntimeBase。
+  
+  之後 5 分鐘壓測撐到第 2,441 個 worker，arbiter 才在 `os.fork()` 收到 EINTR 退出。剩下的是 launcher 收走之前的空窗，以及 fork 一定要經過 launcher（服務中的程序不准 fork，BPF 分不出呼叫者在哪個階段）。根治要讓初始化中的程序完全不經過 launcher：服務中的程序在切換時另外注入一層 kernel 內判斷的 filter，代價是 kernel 內的拒絕不會再印 `SANDSMITH_RUNTIME_DENIED`。Docker、SPO、Kubescape 在 kernel 內判斷，沒有這個問題。
 - **stripped binary 不能用 `--allow-from`**：Ubuntu 套件的 redis-server 沒有符號，`rdbSaveBackground` 的呼叫鏈例外無法比對，BGSAVE 誤擋（redis-cve 的 14.29%）。
 - **JIT：W^X 對 JIT runtime 沒有保護效果，v0.8.4 起對它們放寬。** fastify（V8）、jetty（JVM code cache）服務時有同時可寫又可執行的記憶體，rabbitmq（Erlang JIT）把同一個 memfd 同時映射成可寫和可執行（18 支程式中只有這三支）。攻擊者把程式碼寫進這些區域就能執行，不需要新的可執行記憶體，W^X 只會擋到它們下一次編譯（jetty、rabbitmq 因此起不來）。launcher 第一次要拒絕某程序的可執行記憶體時先看 `/proc/PID/maps`：已有可寫的程式碼就放行並印 `SANDSMITH_WX_RELAXED`。沒有這種 mapping 的程序無法自己造一個（造需要可執行記憶體，會被拒絕），所以一般服務的 W^X 不變。
 

@@ -66,8 +66,15 @@ func stage2() error {
 		return err
 	}
 	prog := unix.SockFprog{Len: uint16(len(cfg.Filter) / 8), Filter: (*unix.SockFilter)(unsafe.Pointer(&cfg.Filter[0]))}
-	if _, _, errno := unix.Syscall(unix.SYS_SECCOMP, unix.SECCOMP_SET_MODE_FILTER,
-		unix.SECCOMP_FILTER_FLAG_NEW_LISTENER, uintptr(unsafe.Pointer(&prog))); errno != 0 {
+	// Once the launcher has received a call, a signal no longer interrupts the
+	// wait (Linux 5.19+): without this a SIGCHLD storm fails calls that never
+	// fail natively (gunicorn's arbiter dies on os.umask under load).
+	flags := uintptr(unix.SECCOMP_FILTER_FLAG_NEW_LISTENER | unix.SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV)
+	_, _, errno := unix.Syscall(unix.SYS_SECCOMP, unix.SECCOMP_SET_MODE_FILTER, flags, uintptr(unsafe.Pointer(&prog)))
+	if errno == unix.EINVAL { // an older kernel
+		_, _, errno = unix.Syscall(unix.SYS_SECCOMP, unix.SECCOMP_SET_MODE_FILTER, unix.SECCOMP_FILTER_FLAG_NEW_LISTENER, uintptr(unsafe.Pointer(&prog)))
+	}
+	if errno != 0 {
 		return fmt.Errorf("install filter: %w", errno)
 	}
 	// The listener is close-on-exec. execve always notifies, so it waits
@@ -448,6 +455,32 @@ func writableCode(maps string) int {
 }
 
 // hold queues a call from a process that is being confined.
+// releaseHeld answers a thread's held calls with ERESTARTSYS once confine
+// has asked it to stop: the stop is pending, so the kernel restarts each
+// call after it instead of returning the error, and the replay is held again.
+func (sv *supervisor) releaseHeld(tid int) {
+	sv.mu.Lock()
+	var mine []seccompNotif
+	for tgid, queue := range sv.held {
+		kept := queue[:0]
+		for _, n := range queue {
+			if int(n.Pid) == tid {
+				mine = append(mine, n)
+			} else {
+				kept = append(kept, n)
+			}
+		}
+		sv.held[tgid] = kept
+	}
+	sv.mu.Unlock()
+	for _, n := range mine {
+		resp := seccompResp{ID: n.ID, Error: -errRestartSys}
+		unix.Syscall(unix.SYS_IOCTL, uintptr(sv.listener), unix.SECCOMP_IOCTL_NOTIF_SEND, uintptr(unsafe.Pointer(&resp))) //nolint:errcheck
+	}
+}
+
+const errRestartSys = 512 // ERESTARTSYS, kernel-internal: never reaches the program when a stop or signal is pending
+
 func (sv *supervisor) hold(tgid int, n seccompNotif) bool {
 	sv.mu.Lock()
 	defer sv.mu.Unlock()
@@ -477,7 +510,7 @@ func (sv *supervisor) confineThreads(tgid int, rules []landlockRule, handled uin
 			if ioWorker(tid) {
 				continue
 			}
-			info, err := seizeToEntry(tid)
+			info, err := seizeToEntry(tid, sv.releaseHeld)
 			if errors.Is(err, errThreadGone) {
 				continue
 			}
@@ -962,7 +995,7 @@ func (sv *supervisor) attack(root int) ([]string, error) {
 	if tid == 0 {
 		return nil, errors.New("no serving thread")
 	}
-	info, err := seizeToEntry(tid)
+	info, err := seizeToEntry(tid, nil)
 	defer unix.PtraceDetach(tid) //nolint:errcheck
 	if err != nil {
 		return nil, err
@@ -1020,7 +1053,10 @@ func statusSummary(tid int) string {
 // next syscall entry, where calls can be injected and the original replayed.
 // A blocked call is interrupted and restarted. The caller detaches, on the
 // same OS thread, and holds sv.reap so the reaper cannot take the stops.
-func seizeToEntry(tid int) (syscallInfo, error) {
+// seizeToEntry stops a thread at a syscall entry. A thread held in a call
+// the launcher received waits killably and does not stop; release answers
+// its held calls with ERESTARTSYS, and the pending stop restarts them.
+func seizeToEntry(tid int, release func(tid int)) (syscallInfo, error) {
 	if _, _, errno := unix.Syscall6(unix.SYS_PTRACE, unix.PTRACE_SEIZE, uintptr(tid), 0, unix.PTRACE_O_TRACESYSGOOD, 0, 0); errno != 0 {
 		if errno == unix.ESRCH || (errno == unix.EPERM && exiting(tid)) { // the kernel refuses exiting tasks with EPERM
 			return syscallInfo{}, errThreadGone
@@ -1033,7 +1069,15 @@ func seizeToEntry(tid int) (syscallInfo, error) {
 	sig := 0
 	for tries := 0; tries < 100; tries++ {
 		var status unix.WaitStatus
-		if _, err := unix.Wait4(tid, &status, waitOptions, nil); err != nil {
+		stopped, err := unix.Wait4(tid, &status, waitOptions|unix.WNOHANG, nil)
+		for err == nil && stopped == 0 { // a call held after release ran (it arrived meanwhile) is released next round
+			if release != nil {
+				release(tid)
+			}
+			time.Sleep(200 * time.Microsecond)
+			stopped, err = unix.Wait4(tid, &status, waitOptions|unix.WNOHANG, nil)
+		}
+		if err != nil {
 			if errors.Is(err, unix.ECHILD) {
 				return syscallInfo{}, errThreadGone
 			}

@@ -51,7 +51,7 @@ output/sandsmith export --input output/raw_trace.json \
 
 `sandsmith run --runtime-profile file.json --transition-syscall accept4 -- command ...` 在 amd64 上以 seccomp user notification 執行 runtime 層（錄製仍用 ptrace）：
 
-1. launcher 以 `sandsmith-stage2` 重新執行自己當 helper（Go 無法在 fork 與 exec 之間執行程式碼）。helper 設定 `PR_SET_NO_NEW_PRIVS`，以 `SECCOMP_FILTER_FLAG_NEW_LISTENER` 安裝 filter，然後 exec 目標。
+1. launcher 以 `sandsmith-stage2` 重新執行自己當 helper（Go 無法在 fork 與 exec 之間執行程式碼）。helper 設定 `PR_SET_NO_NEW_PRIVS`，以 `SECCOMP_FILTER_FLAG_NEW_LISTENER | SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV` 安裝 filter（舊 kernel 不支援後者時只用前者；後者讓 launcher 收走的呼叫不會被 signal 打斷），然後 exec 目標。
 2. launcher 用 `pidfd_getfd` 從 helper 取得 listener。`execve` 一律送通知，所以 helper 的 exec 會等到 launcher 拿到 listener 才繼續。
 3. filter 直接放行 runtime 白名單（含參數檢查）；其他 syscall，以及切換用的 syscall 與 `execve`，回 `SECCOMP_RET_USER_NOTIF` 交給 launcher。
 4. launcher 用一個 goroutine 接收通知，交給多個 worker 平行判斷（CPU 數，2 到 8 個），慢的 `--allow-from` stack walk 不會擋住其他執行緒。

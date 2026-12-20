@@ -63,6 +63,8 @@ var RuntimeBase = []string{
 	"fallocate",        // reserve space in a held fd (Prometheus cuts a head chunk file after minutes of samples)
 	"getrusage",        // own CPU accounting (Redis INFO, PostgreSQL)
 	"uname", "sysinfo", // system facts any process may read (Redis INFO, SORT; Docker's default allows both)
+	"getuid", "geteuid", "getgid", "getegid", // its own identity
+	"umask",         // its own file-creation mask; Landlock still decides where it may create files
 	"pipe", "pipe2", // an anonymous pipe reaches nothing outside the process (Redis BGREWRITEAOF, Lua)
 	"lseek", "fstat", "newfstatat", "fcntl", "close", "shutdown",
 	"getsockopt", "setsockopt", "getsockname", "getpeername",

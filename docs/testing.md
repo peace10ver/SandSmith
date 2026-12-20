@@ -2,6 +2,10 @@
 
 2026-12-20，在 Linux 7.0 x86-64 上以 Docker 執行。最新的完整結果是下面的「v0.8.1：18 支程式三輪」；之後各節是更早版本的紀錄（基準 `output/bench-v3/`、SandSmith `output/bench-v4/`、SPO `output/bench-spoc-v4/`），這些原始輸出已從本機清掉，數字保留作為歷史紀錄。指標的詳細定義見 [`bench/README.md`](../bench/README.md)。
 
+## v0.8.5：signal 密集時的 EINTR 緩解
+
+2026-12-21。改動見 [security-tests.md](security-tests.md) 的 EINTR 一條。18 支程式重新錄製、測試一輪（`output/repeat-v85dev/`、`output/holdout-v85dev/`）：標準功能誤擋 6/126、外部探針 176/180，36 個版本的程序內攻擊結果和 v0.8.4 逐項相同；`bench/bypass/` 六項全過。gunicorn 5 分鐘壓測從 60 秒內退出（v0.8.4）進步到撐過 2,441 次 worker 重生，仍在 `fork` 收到 EINTR 退出。
+
 ## v0.8.4：18 支程式一輪
 
 2026-12-21。v0.8.4 的改動（見 [security-tests.md](security-tests.md)）：
