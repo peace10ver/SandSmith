@@ -34,11 +34,11 @@ def environment():
         "    args: [exec, --context, $CONTEXT, -n, $NAMESPACE, $NAME, --, sh, -c, kill -USR2 1]\n")
     bin_dir = home / "bin"
     bin_dir.mkdir(exist_ok=True)
-    for name, target in [("sandsmith", ROOT / "output/sandsmith-v8"),
-                         ("k9s", ROOT / "output/_toolchain/demo/k9s")]:
+    sandsmith = os.environ.get("BIN", str(ROOT / "output/sandsmith-v81"))  # the binary setup.sh checked
+    for name, target in [("sandsmith", sandsmith), ("k9s", ROOT / "output/_toolchain/demo/k9s")]:
         link = bin_dir / name
-        if not link.exists():
-            link.symlink_to(target)
+        link.unlink(missing_ok=True)
+        link.symlink_to(target)
     env = {
         "HOME": str(home), "TERM": "xterm-256color", "LANG": "C.UTF-8",
         "KUBECONFIG": str(ROOT / "output/_toolchain/k8s/kubeconfig"),

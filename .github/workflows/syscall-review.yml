@@ -1,0 +1,48 @@
+name: Syscall review
+on:
+  pull_request:
+    paths:
+      - targets/watchdog/**
+      - cmd/**
+      - internal/**
+      - action.yml
+      - tools/action-review.sh
+      - .github/workflows/syscall-review.yml
+permissions:
+  contents: read
+jobs:
+  watchdog:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Record the base and head watchdog
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/sandsmith" ./cmd/sandsmith
+          # Both versions are built at the same path, so their source locations compare.
+          work=$RUNNER_TEMP/watchdog
+          mkdir -p "$work"
+          for version in base head; do
+            if [[ $version == base ]]; then
+              git show "$BASE_SHA:targets/watchdog/watchdog.c" > "$work/watchdog.c"
+            else
+              cp targets/watchdog/watchdog.c "$work/watchdog.c"
+            fi
+            gcc -g -O0 -fno-omit-frame-pointer -o "$work/watchdog" "$work/watchdog.c"
+            "$RUNNER_TEMP/sandsmith" record --transition-func enter_runtime_phase \
+              --output "$work/raw.json" --explained-output "$RUNNER_TEMP/$version-trace.json" \
+              -- "$work/watchdog"
+          done
+      - uses: ./
+        with:
+          base: ${{ runner.temp }}/base-trace.json
+          head: ${{ runner.temp }}/head-trace.json
+          phase: all
+          fail-on-added: 'true'
