@@ -3,6 +3,8 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <string.h>
+#include <arpa/inet.h>
+#include <sys/socket.h>
 
 /* Simulated initialization phase: read host configuration file. */
 void init_config(void) {
@@ -24,6 +26,18 @@ void write_heartbeat(int count) {
     }
 }
 
+/* New in this version: also report each heartbeat to a local monitoring agent over UDP. */
+void report_heartbeat(int count) {
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return;
+    struct sockaddr_in agent = {.sin_family = AF_INET, .sin_port = htons(8125)};
+    agent.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    char message[64];
+    int n = snprintf(message, sizeof message, "watchdog.heartbeat:%d|c", count);
+    sendto(fd, message, (size_t)n, 0, (struct sockaddr *)&agent, sizeof agent);
+    close(fd);
+}
+
 /*
  * Phase-transition marker for SandSmith's eBPF uprobe.
  * Marked noinline with a compiler barrier so the symbol is always preserved
@@ -43,6 +57,7 @@ int main(void) {
 
     for (int i = 1; i <= 3; i++) {
         write_heartbeat(i);
+        report_heartbeat(i);
         sleep(1);
     }
 
