@@ -20,20 +20,29 @@ section.title h1 { text-align: center; font-size: 34px; }
 </style>
 
 <!--
-（約 20 秒）大家好，我們是第九組。我們的專題是 SandSmith：錄一次程式正常運作的樣子，就自動產生 Linux 容器的最小權限規則，服務開始後收緊權限，並在每次改版的 PR 裡把關。
+（約 30 秒）
+大家好，我們是第九組，組員有許博智、黃冠穎、蔡正新。
+
+我們的專題叫 SandSmith，處理的是 Linux 容器的權限控管：讓每個服務只拿到它真正需要的系統權限，而且這些權限能跟著軟體改版一起更新、一起被審查。
+
+接下來會依序講：問題、我們的解法、和競品的比較、市場、技術可行性，最後是 demo 和實驗數據。
 -->
 
 ## Problem
 ### seccomp profiles are either too loose to matter or too strict to survive an upgrade
 
 <!--
-（約 1 分 30 秒）先講問題。82% 的容器使用者已經在生產環境跑 Kubernetes，Red Hat 調查也指出將近九成組織一年內遇過容器資安事件。
+（約 1 分 50 秒）
+先交代背景。現在大部分的服務都跑在容器裡：82% 的容器使用者已經在生產環境用 Kubernetes，而將近九成的組織一年內遇過容器相關的資安事件。
 
-最後一道防線是 seccomp，但它卡在兩難。太寬：Docker 預設允許 426 個 syscall，我們實測只擋下 20% 的攻擊；錄製工具像 SPO 大約 100 個，但啟動要用的 execve、socket 整個服務期間都開著，而且 seccomp 看不到路徑，擋不了讀 /etc/passwd。
+容器裡的程式要做任何事，例如開檔案、連網路、執行另一個程式，都不能自己做，必須透過 system call，也就是 syscall，請 Linux kernel 代為執行。seccomp 是 kernel 內建的 syscall 過濾器：可以替每個程式設一份白名單，不在名單上的 syscall 會直接被 kernel 拒絕。所以就算攻擊者利用漏洞控制了程式，也只能做白名單允許的事。這是容器最後一道防線。
 
-太嚴：漏一個 syscall，升級就壞。真實案例是 Debian 升級後 glibc 改用 clone3，被舊規則擋下，Python 服務起不來，團隊只好把 seccomp 關掉。我們調查 10 個公開案例，結案中位數 7 天。
+問題是這份白名單很難設，而且卡在兩難。
+第一，太寬。Docker 預設允許 426 個 syscall，為了相容所有程式，我們實測它只擋下 20% 的攻擊。就算用錄製工具把名單縮到大約 100 個，程式啟動時才需要的 execve、socket 這些高風險 syscall，在整個服務期間也一直開著，就是左圖那兩條水平的灰線。另外 seccomp 只看 syscall 的名稱，看不到檔案路徑，所以擋不了讀 /etc/passwd 這種攻擊。
+第二，太嚴。只要漏掉一個 syscall，升級就會壞。真實案例：Debian 升級後 glibc 改用新的 clone3，被舊規則擋下，Python 服務開不了執行緒，很多團隊最後乾脆把 seccomp 關掉。我們整理了 10 個公開案例，結案中位數要 7 天。
+第三，沒人審。每次改版多要了哪些權限，目前沒有人會在 PR 階段看到。
 
-而且沒有人在 PR 階段審查這次改版多要了什麼權限。我們的目標是 Kubernetes 上的平台團隊和 DevSecOps 團隊。
+所以我們的目標使用者，是管理 Kubernetes 的平台團隊，以及在 CI/CD 流程裡把關的 DevSecOps 團隊。
 -->
 
 <style scoped>
@@ -87,9 +96,16 @@ median to close a seccomp upgrade-breakage issue (10 public cases)[^issues]
 ### Record once → two layers of rules → enforce at serving time → gate every PR
 
 <!--
-（約 1 分鐘）解法是一條流程。第一步 record，用 ptrace 跑正常的測試流量，記下每個 syscall、屬於啟動還是服務階段、呼叫堆疊和路徑。第二步 explain，用 DWARF 把 syscall 對應到原始碼行號。第三步 export 產生兩層規則：外層是標準 OCI seccomp，內層是服務期間的最小白名單加上 Landlock 路徑與 port。第四步 run 在 pod 裡套用。
+（約 1 分 40 秒）
+針對這三個問題，SandSmith 的核心想法是：錄一次程式正常運作的樣子，讓工具自動產生規則，不用人手寫。流程有五步，對照圖上的編號。
 
-第五步是 CI：每個 PR 重新錄製並比較，多了 syscall 就讓 check 失敗，例如 Redis 升級多了 prctl，直接指到 bio.c 第 159 行；審核者加 label 才放行。三個問題分別對應：兩階段、Landlock、PR 把關。
+第一步 record：我們用 ptrace，也就是 Linux 給除錯器用的介面，一邊跑這個服務正常的測試流量，一邊記下它呼叫的每個 syscall，以及這個 syscall 發生在啟動階段還是服務階段、是從哪個函式呼叫的、碰到哪些檔案和網路 port。
+第二步 explain：利用編譯時留下的除錯資訊，把每個 syscall 對應回原始碼的檔案和行號。
+第三步 export：產生兩層規則。外層是標準的 OCI seccomp 格式，也就是 Docker 和 Kubernetes 本來就能直接使用的格式，涵蓋啟動加服務的全部 syscall。內層只包含服務期間真正需要的 syscall，再加上 Landlock 規則。Landlock 也是 kernel 內建的機制，可以限制程式能碰哪些檔案路徑和 TCP port，剛好補上 seccomp 看不到路徑的缺點。
+第四步 sandsmith run：在 pod 裡把這兩層規則套上去。
+第五步 diff：放在 CI。每個 PR 都用同一組測試重新錄製，和舊版比較，多了 syscall 就讓檢查失敗，並指出是哪一行程式造成的。例如 Redis 從 5.0.7 升到 6.0.20 多了 prctl，直接指到 bio.c 第 159 行；審核者確認合理後加上標籤才放行。
+
+所以「太寬」由兩階段規則加 Landlock 解決，「太嚴」和「沒人審」由 PR 檢查解決。
 -->
 
 <!-- _layout: middle -->
@@ -120,9 +136,14 @@ digraph G {
 ### How `sandsmith run` switches to the tight layer, and what it then blocks
 
 <!--
-（約 1 分鐘）這頁是執行期怎麼切換。每個 syscall 先過 kernel 裡的 BPF filter，這個 filter 用 Z3 驗證過；在白名單上的直接執行，沒有額外開銷，其他的交給 launcher。launcher 看程序的階段：啟動中放行；第一次 accept4、開始服務的那一刻，對每個執行緒注入 Landlock 和 fork filter；之後白名單外的 syscall 一律 EPERM。
+（約 1 分 25 秒）
+上一頁的第四步，這頁說明部署之後規則在什麼時候、怎麼收緊。
 
-下面的表是服務期間各層擋什麼：白名單擋開 shell 和反向連線，W^X 和 fork filter 擋 shellcode 和 popen，Landlock 擋讀 /etc/passwd。
+一個服務的生命週期分兩段。啟動時要載入函式庫、讀設定檔、建立 worker，需要比較多權限；開始服務之後，其實只需要處理請求。我們把程式第一次呼叫 accept4，也就是開始接收連線的那一刻，當作切換點。
+
+看圖：程式的每個 syscall 先經過 kernel 裡的過濾器，這個過濾器是我們產生的，並用 Z3 這個形式化驗證工具證明它和規格完全一致。在服務白名單上的 syscall 直接執行，沒有額外開銷。其他的透過 seccomp 的 user notification 機制，暫停下來交給我們的 launcher 判斷。launcher 看這個程序目前在哪個階段：還在啟動，就放行；一到切換點，就把 Landlock 和禁止 fork 的規則注入到每個執行緒；之後白名單外的 syscall 一律回傳 EPERM，也就是拒絕。
+
+下面的表整理服務期間每一層擋什麼：白名單擋掉開 shell、反向連線這類行為；W^X 的意思是記憶體不能同時可寫又可執行，加上禁止 fork，可以擋住注入 shellcode 和開新程式；Landlock 擋住讀 /etc/passwd 這種路徑攻擊。
 -->
 
 <style scoped>table { font-size: 15px !important; }</style>
@@ -162,7 +183,12 @@ digraph G {
 ### vs. competitors: nobody else combines PR review with serving-time least privilege
 
 <!--
-（約 1 分鐘）和競品比較。SPO 和 Kubescape 能錄製產生規則，但只有一層、也沒有原始碼歸因；KubeArmor 能限制路徑，但不分階段；Aqua、Sysdig、Tetragon 是執行期偵測；Harden-Runner 保護的是 CI runner 本身；Capslock 是 Go 的靜態能力分析。在應用層做 syscall 的 PR 審查加上原始碼行號，同時在服務期間收緊權限，目前沒有工具同時做到。我們也誠實標出弱點：沒有 Kubernetes operator、還是新專案，所以定位是和 SPO 生態整合，而不是取代。
+（約 1 分鐘）
+了解做法之後，來看現有工具做到哪裡。
+
+SPO 是 Kubernetes 官方社群的 seccomp profile 管理工具，Kubescape 會自動學習程式的 profile。這兩個都能從錄製產生規則，但只有一層，啟動需要的權限整段開著，也沒有對應到原始碼。KubeArmor 能限制檔案路徑，但不分啟動和服務階段。Aqua、Sysdig、Tetragon 主要是執行期偵測，看到異常行為再告警，而不是事先限制權限。Harden-Runner 保護的是 CI 機器本身；Capslock 只做 Go 的靜態分析。
+
+能在 PR 階段指出「這次改版多要了哪個 syscall、來自哪一行」，同時在服務期間把權限收緊的，目前只有 SandSmith。我們也誠實標出弱點：還沒有 Kubernetes operator 和管理介面，是新專案。所以我們的定位是和 SPO 生態整合、輸出它的格式，而不是取代它。
 -->
 
 <style scoped>table { font-size: 14px !important; } td, th { padding: 3px 5px !important; }</style>
@@ -185,7 +211,14 @@ digraph G {
 ### A $3B market growing ~21% a year; we enter through a free CI check
 
 <!--
-（約 1 分鐘）市場規模。根據 Mordor Intelligence，容器安全市場 2025 年 30.6 億美元，2031 年 94.2 億，年成長約 21%，這是 TAM；其中 Kubernetes runtime security 是 4.9 億美元，這是我們的 SAM。SOM 我們用保守的切入情境：109 家 CNCF 終端使用者組織，每家 20 個席位，每席每月 16 美元，就算全部轉換也大約每年 42 萬美元，這是起點，不是上限。商業模式是 open core：CLI 和 GitHub Action 開源，先用不會弄壞 production 的 PR 檢查進入團隊，再收費提供組織級管理、觀察模式和稽核報表。
+（約 1 分 05 秒）
+接著是市場規模，我們由大到小分三層估。
+
+TAM 是整個容器安全市場。根據 Mordor Intelligence，2025 年約 30.6 億美元，2031 年 94.2 億，年成長約 21%。
+SAM 是我們實際能服務的那一塊，也就是 Kubernetes 執行期安全，2025 年 4.9 億美元，年成長約 24%，比整體還快。
+SOM 我們用保守的切入情境估：先鎖定 109 家 CNCF 終端使用者組織，每家 20 個席位、每席每月 16 美元，就算全部轉換，大約每年 42 萬美元。這是起點，不是上限。
+
+商業模式是 open core。第一步，CLI 和 GitHub Action 免費開源；因為 PR 檢查只是多一個 CI 檢查，不會弄壞線上服務，團隊最容易先試用。第二步，在測試和正式環境啟用執行期防護。第三步，對大規模使用的組織收費，提供集中管理、只記錄不阻擋的觀察模式，以及稽核報表。
 -->
 
 <style scoped>table { font-size: 14.5px !important; }</style>
@@ -219,7 +252,16 @@ digraph G {
 ### Built only on mainline Linux features, formally verified, and fast enough under load
 
 <!--
-（約 50 秒）技術可行性。全部只用 Linux 原生功能：錄製用 ptrace，不需要 root 或 eBPF；執行期用 seccomp user notification 和 Landlock；整個是一支 Go 靜態執行檔。36 個 filter 全部用 Z3 證明和規格一致。右邊是 12 支服務壓測 5 分鐘，全部存活，吞吐量是不設防的 84% 到 105%。限制我們也列出來：沒錄到的功能會誤擋、目前只支援 amd64，而且還沒有真實使用者回饋。
+（約 55 秒）
+市場有了，再來是技術上做不做得出來。
+
+我們全部只用 Linux 原生功能，不需要修改 kernel，也不需要裝 eBPF agent。錄製用 ptrace，一般使用者權限就能做；執行期用 seccomp user notification 和 Landlock；整個工具是一支 Go 的靜態執行檔，直接當 pod 的啟動命令。
+
+實作上的瓶頸也解掉了，例如 Landlock 原本只能由程式自己套用，我們用 ptrace 把它注入到每個執行緒。
+
+正確性方面，36 個產生出來的過濾器都用 Z3 證明和規格一致，不會偷偷多放權限。效能方面，右圖是 12 支服務壓測 5 分鐘，全部存活，吞吐量是不設防時的 84% 到 105%。
+
+限制也列出來：沒錄到的功能會被擋、目前只支援 amd64、還沒有真實使用者回饋。
 -->
 
 <style scoped>table { font-size: 14.5px !important; }</style>
@@ -251,7 +293,8 @@ digraph G {
 ### Live demo: the same exploits, before and after SandSmith
 
 <!--
-（約 3 分鐘，含影片）接下來播 demo 影片。第一步沒有防護時，路徑穿越讀到 /etc/passwd，後門能執行 id。第二步導入 SandSmith：record、explain、export。第三步保護之後，同樣的攻擊回 403、fork 被拒絕，17 種入侵動作全部被擋，正常請求照樣回 200。第四步升級到 v2，diff 指出新增的 socket 和 sendto 與行號。
+（約 3 分 50 秒，含 3 分鐘影片）
+接下來用 demo 實際展示。我們寫了一個故意留兩個漏洞的小型網頁伺服器：路徑穿越可以讀任意檔案，除錯後門可以執行任意指令。影片分四段，對照上面的流程圖：先看沒有防護時被攻破，再導入 SandSmith 產生規則，接著在保護下重做同樣的攻擊，最後模擬一次升級，看 diff 怎麼指出新增的 syscall。左邊截圖是第三段：攻擊全部被擋，正常請求照樣回 200。
 
 （播放影片）
 -->
@@ -287,7 +330,12 @@ digraph G {
 ### 18 real services: ~3× the attacks blocked, fewer features broken than SPO / Kubescape
 
 <!--
-（約 1 分 15 秒）實驗數據。18 支真實服務、36 個版本，其中 6 支在規則凍結後才第一次測。每種方法都只用 50 次正常請求錄製，再用沒錄過的 126 項功能測試、180 次外部攻擊和 17 種程序內攻擊來測，五種方法同一場跑。外部攻擊競品擋 19% 到 39%，SandSmith 擋 97.8%；程序內攻擊競品最高 53%，SandSmith 93.3%，大約三倍。誤擋在 v0.8.3 是 12.7%，主要來自 JIT 服務；v0.8.7 降到 4.76%，低於 SPO 和 Kubescape。Kubescape 學了約 19,000 次請求，條件對它有利，SandSmith 仍然勝出。
+（約 1 分 10 秒）
+Demo 是單一程式，接著用大規模實驗驗證。
+
+我們挑了 18 支真實的開源服務，像 nginx、redis、postgres、etcd、envoy，每支兩個版本，共 36 個版本。其中 6 支是規則都定好之後才第一次測，避免我們針對它們調整。每種方法都只用 50 次正常請求錄製，接著用三種測試：第一，126 項錄製時沒跑過的功能，看會不會誤擋正常功能；第二，180 次從外部發動的攻擊；第三，17 種直接在服務程序內部發出的攻擊 syscall，模擬已經被 RCE、也就是遠端執行程式碼之後的情況。五種方法在同一場、同樣的容器設定下跑。
+
+結果看三張圖：外部攻擊，競品擋 19% 到 39%，SandSmith 擋 97.8%；程序內攻擊，競品最高 53%，SandSmith 93.3%，大約三倍。誤擋方面，v0.8.3 是 12.7%，主要來自 JIT 類服務；修正後 v0.8.7 降到 4.76%，低於 SPO 和 Kubescape。補充一點：Kubescape 學習時用了約 19,000 次請求，條件對它比較有利，SandSmith 仍然勝出。
 -->
 
 <!-- _layout: middle -->
@@ -303,9 +351,14 @@ digraph G {
 ### Real exploits and real upgrade incidents
 
 <!--
-（約 1 分 15 秒）最後是真實案例。7 個公開 exploit：Apache 路徑穿越讀 /etc/passwd，Docker、SPO、Kubescape 全部被打穿，只有 SandSmith 用 Landlock 擋下；RCE 類的 mod_cgid、Redis Lua 逃逸、PostgreSQL COPY FROM PROGRAM 也全部擋下。
+（約 1 分鐘）
+最後是兩種真實案例：真實的漏洞，和真實的升級事故。
 
-下面是 4 個真實的升級事故：clone3、pwritev2、fchmodat2、close_range。舊規則都會把新版擋壞，而 sandsmith diff 4 個全部抓到新增的 syscall，重新錄製後 4 個都恢復正常。另外 Redis 官方測試套件我們只誤擋 2.7%，競品約 18%；CI 裡 12 項自我攻擊測試全部擋下。
+上表是 7 個公開漏洞的實際攻擊程式。Apache 的路徑穿越漏洞可以讀 /etc/passwd，Docker 預設、SPO、Kubescape 全部被打穿。原因是它們只看 syscall 名稱，而讀檔本來就是網頁伺服器正常要做的事；只有 SandSmith 用 Landlock 限制了路徑，所以擋下來。另外三種遠端執行指令的攻擊，Docker 預設全部被打穿，錄製類的工具都擋下。
+
+下表是 4 個真實的升級事故，都是新版多用了一個 syscall，結果被舊規則擋壞，例如 clone3、pwritev2。sandsmith diff 4 個全部在升級前就抓到，重新錄製之後也都恢復正常。這對應到問題頁的「太嚴」。
+
+另外，Redis 官方測試套件我們只誤擋 2.7%，競品約 18%。
 -->
 
 <style scoped>table { font-size: 13.5px !important; }</style>
@@ -339,7 +392,15 @@ digraph G {
 ### Where each rubric item is answered
 
 <!--
-（約 30 秒）總結對照評分項目：問題在第 2 頁，解法和競品比較在第 3 到 5 頁，市場在第 6 頁，可行性在第 7 頁，demo 和實驗數據在第 8 到 10 頁，程式碼在 GitHub，有 CI 和完整 README。謝謝大家，歡迎提問。
+（約 30 秒）
+最後總結，對照評分項目：
+第 2 頁是問題：seccomp 規則不是太寬、就是太嚴，而且沒有人審查。
+第 3 到 5 頁是解法，以及和競品的比較。
+第 6 頁是市場規模。第 7 頁是技術可行性。
+第 8 到 10 頁是 demo 和實驗數據。
+程式碼都在 GitHub 上，有 CI 和完整的 README，可以直接重現。
+
+謝謝大家，歡迎提問。
 -->
 
 <style scoped>table { font-size: 15.5px !important; } td, th { padding: 4px 8px !important; }</style>
@@ -359,7 +420,8 @@ digraph G {
 ### A1. Version history: fewer features broken, same attacks blocked
 
 <!--
-QA 用：v0.8.3 到 v0.8.7，誤擋從 16/126 降到 6/126，外部攻擊攔截一直維持 176/180。每一版改了什麼列在右欄。
+（QA 用）
+如果被問到「誤擋為什麼從 12.7% 變 4.76%」：這頁是每一版的改動。v0.8.3 是同場比較的基準；v0.8.4 對 JIT 放寬 W^X、隔離輔助程式，誤擋就從 16 降到 6；之後 v0.8.5 到 v0.8.7 主要是補安全漏洞，誤擋維持 6/126，外部攻擊攔截一直是 176/180，表示修正沒有犧牲防護。
 -->
 
 <style scoped>table { font-size: 16px !important; } td, th { padding: 5px 10px !important; }</style>
@@ -380,7 +442,8 @@ QA 用：v0.8.3 到 v0.8.7，誤擋從 16/126 降到 6/126，外部攻擊攔截�
 ### A2. Experiment design and Redis's official test suite
 
 <!--
-QA 用：18 支服務分成開發 5、驗證 7、保留 6；訓練只用 50 次正常請求；測試用沒錄過的獨立負載；攻擊只計入不設防時能成功的。Redis 官方 Tcl 測試：SandSmith 約 2.7%，SPO、Kubescape 約 18% 到 20%。
+（QA 用）
+如果被問到實驗公不公平：18 支服務分成開發 5 支、驗證 7 支、保留 6 支，保留組是規則凍結後才第一次跑。訓練只用 50 次正常請求，測試用另一組沒錄過的負載。攻擊只計入不設防時真的會成功的，所有方法用同樣的映像和容器設定。右表是 Redis 官方的 Tcl 測試套件，兩個版本加起來近 2,000 項，SandSmith 誤擋約 2.7%，SPO 和 Kubescape 約 18% 到 20%。
 -->
 
 <style scoped>table { font-size: 16px !important; } td, th { padding: 5px 10px !important; }</style>
@@ -411,7 +474,8 @@ QA 用：18 支服務分成開發 5、驗證 7、保留 6；訓練只用 50 次�
 ### A3. Attacking ourselves: holes found and fixed, risks we disclose
 
 <!--
-QA 用：我們每一版都自己攻擊 SandSmith，找到洞就修，CI 裡 12 項繞過測試全部擋下。仍存在的風險主動揭露：注入 Landlock 完成前的短暫並行視窗、已經授權的資源被濫用、呼叫鏈可被偽造。
+（QA 用）
+如果被問到 SandSmith 自己安不安全：我們每一版都會自己找洞。CI 裡有 12 項繞過測試，包括 io_uring、/proc/self/mem 改寫記憶體、UDP 外洩等，全部擋下。左邊是找到並修好的洞，例如 io_uring 可以繞過 seccomp，所以預設停用。右邊是我們主動揭露、仍存在的風險：切換瞬間到 Landlock 注入完成前有一個短暫的並行視窗；已經授權的檔案和連線仍可能被濫用；呼叫鏈例外可以被偽造。
 -->
 
 <!-- _layout: two middle -->
@@ -443,7 +507,8 @@ io_uring, parent exec / read / write, helper reload, `/proc/self/mem`, UDP, ~60 
 ### A4. Glossary
 
 <!--
-QA 用：名詞解釋。
+（QA 用）
+名詞解釋：syscall 是程式請 kernel 做事的入口；seccomp 是過濾 syscall 的機制；Landlock 限制檔案路徑和 TCP port；OCI 是 Docker 和 Kubernetes 共用的容器標準格式；W^X 是記憶體不能同時可寫又可執行；RCE 是遠端執行程式碼；Z3 是我們用來證明過濾器正確的形式化驗證工具。
 -->
 
 <style scoped>table { font-size: 17px !important; } td, th { padding: 6px 12px !important; }</style>
@@ -464,7 +529,8 @@ QA 用：名詞解釋。
 ### A5. Sources
 
 <!--
-QA 用：資料來源，分成學術論文、官方文件、真實案例、市場與本專案數據。
+（QA 用）
+資料來源分四類：學術研究背景，例如分階段收緊權限的 SPEAKER 和 Temporal Specialization；機制的官方文件；真實的升級事故與 CVE；以及市場報告和我們自己的實驗紀錄，實驗數據都在 repo 的 docs 和 bench 資料夾裡。
 -->
 
 <!-- _layout: two middle -->
