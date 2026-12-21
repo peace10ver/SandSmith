@@ -16,7 +16,7 @@
 
 ## 執行
 
-需要 Docker，以及 `output/_toolchain/` 下的 kind、kubectl、k9s、asciinema、agg（版本與 sha256 見 `versions.env`）。profile 來自以 v0.8.1 錄製的 bench nginx 1.18.0（`output/demo/layers/nginx/1.18.0/`）。
+需要 Docker，以及 `output/_toolchain/` 下的 kind、kubectl、k9s、asciinema、agg（版本與 sha256 見 `versions.env`）。profile 來自以 v0.8.7 錄製的 bench nginx 1.18.0（`output/repeat-v87dev/r1/layers/nginx/1.18.0/`）。
 
 ```bash
 demo/k8s/setup.sh     # 建 image、載入 kind、安裝 seccomp profile、部署
@@ -27,7 +27,25 @@ demo/k8s/record.sh    # 重新部署並錄製：output/demo/sandsmith-k9s.{cast,
 
 # 實機操作 demo 影片
 
-[`video/sandsmith-demo.mp4`](video/sandsmith-demo.mp4)：約 3 分鐘的 1080p 影片，給沒有背景知識的觀眾看：左邊兩個真的終端機，右邊流程圖標出現在在哪一步，下方字幕。
+[`video/sandsmith-demo.mp4`](video/sandsmith-demo.mp4)：3 分 26 秒的 1080p 影片，中文字幕、沒有聲音。每個指令都在真的 bash 裡輸入、真的執行。
+
+1. **升級把關**：watchdog 新版加了 UDP 心跳，`sandsmith diff` 列出新增的 `socket`、`sendto` 及行號。
+2. **真實 CVE**：Apache 2.4.49（CVE-2021-41773）路徑穿越。Docker 預設被讀走容器裡的 `/etc/passwd`，SandSmith 回 403；再用 `bench/cve.py` 比較五種方法。
+3. **Kubernetes + k9s**：上面的 k9s demo。沒保護的 nginx 有 6 種攻擊成功，SandSmith 17 種全部擋下，HTTP 一直回 200。
+
+錄影時的版本：第 1、3 段是 v0.8.7 之後的 main（第 3 段用 v0.8.1 錄製的 profile），第 2 段是 v0.8.6。
+
+```bash
+demo/video/setup.sh                                           # 一次：xterm.js 與 Playwright 裝到 output/demo-video
+output/demo-video/venv/bin/python demo/video/record_segments.py a a.mp4 output/sandsmith   # c、d 同樣；d 要先跑 demo/k8s/setup.sh
+printf "file '%s'\n" a.mp4 c.mp4 d.mp4 > list.txt && ffmpeg -f concat -safe 0 -i list.txt -c copy sandsmith-demo.mp4
+```
+
+需要 Docker、gcc、ffmpeg 和 Chrome，以及 `output/` 下的 profile 與執行檔（不在 git 裡）。
+
+# minihttpd 情境的錄影腳本
+
+[`video/record_video.py`](video/record_video.py) 錄製另一支約 3 分鐘的影片（先前的 `sandsmith-demo.mp4`，在 git 歷史裡）：左邊兩個真的終端機，右邊流程圖標出現在在哪一步，下方字幕。
 
 1. **情境一：沒有防護**：示範伺服器 [`video/minihttpd.c`](video/minihttpd.c) 故意留了兩個漏洞。curl 路徑穿越讀到 `/etc/passwd`，除錯後門執行 `id`。
 2. **導入 SandSmith**：`record` 一邊錄一邊跑正常測試（`train.sh`），`explain` 列出服務階段的 syscall 與原始碼行號，`export` 產生兩層規則。
@@ -36,7 +54,7 @@ demo/k8s/record.sh    # 重新部署並錄製：output/demo/sandsmith-k9s.{cast,
 
 ```bash
 demo/video/setup.sh                                           # 一次：xterm.js 與 Playwright 裝到 output/demo-video
-output/demo-video/venv/bin/python demo/video/record_video.py  # -> demo/video/sandsmith-demo.mp4
+output/demo-video/venv/bin/python demo/video/record_video.py  # -> output/demo/minihttpd-demo.mp4
 ```
 
 需要 Linux 5.13+（Landlock）、Go、gcc、curl、jq、ffmpeg 和 Chrome。腳本先建置 sandsmith，在暫存目錄開兩個真的 bash（pseudo-terminal），逐字輸入每個指令：編譯、啟動伺服器、curl、sandsmith 的每個子命令都真的執行，畫面上的終端機是這兩個 pseudo-terminal 的 xterm.js 畫面。字幕裡的數字（syscall 數、行號）從終端機輸出讀出來。[`video/stage.html`](video/stage.html) 只負責流程圖、步驟和字幕；錄影方式是 Chrome screencast 轉 30 fps H.264。

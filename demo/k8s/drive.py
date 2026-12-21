@@ -34,7 +34,7 @@ def environment():
         "    args: [exec, --context, $CONTEXT, -n, $NAMESPACE, $NAME, --, sh, -c, kill -USR2 1]\n")
     bin_dir = home / "bin"
     bin_dir.mkdir(exist_ok=True)
-    sandsmith = os.environ.get("BIN", str(ROOT / "output/sandsmith-v81"))  # the binary setup.sh checked
+    sandsmith = os.environ.get("BIN", str(ROOT / "output/sandsmith-v87"))  # the binary setup.sh checked
     for name, target in [("sandsmith", sandsmith), ("k9s", ROOT / "output/_toolchain/demo/k9s")]:
         link = bin_dir / name
         link.unlink(missing_ok=True)
@@ -91,7 +91,7 @@ def main():
         keys("\r", 1.5)
 
     time.sleep(1)
-    type_line("# SandSmith v0.8.1: seccomp + Landlock runtime layer for Kubernetes pods", 1)
+    type_line("# SandSmith v0.8.7: seccomp + Landlock runtime layer for Kubernetes pods", 1)
     type_line("sandsmith version", 1.5)
     type_line("kubectl version 2>/dev/null | head -2; k9s version -s | head -1", 2.5)
     type_line("# nginx 1.18.0 twice: nginx-sandsmith runs under `sandsmith run`, nginx-unprotected does not", 1)

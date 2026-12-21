@@ -1,7 +1,7 @@
 """Record the SandSmith demo video: real bash sessions on pseudo-terminals, shown in Chrome, screen-recorded at 1080p.
 
   demo/video/setup.sh                                         # once: xterm.js + Playwright into output/demo-video
-  output/demo-video/venv/bin/python demo/video/record_video.py  # -> demo/video/sandsmith-demo.mp4
+  output/demo-video/venv/bin/python demo/video/record_video.py  # -> output/demo/minihttpd-demo.mp4
 
 Every command in the video is typed into a real bash, one key at a time, and runs for real: the compiler,
 the server, curl, sandsmith record/explain/export/run/diff. The terminals on screen are xterm.js views of
@@ -31,7 +31,7 @@ from playwright.async_api import async_playwright
 VIDEO = Path(__file__).resolve().parent
 ROOT = VIDEO.parent.parent
 DEPS = ROOT / "output" / "demo-video"
-OUT = Path(sys.argv[1]) if len(sys.argv) > 1 else VIDEO / "sandsmith-demo.mp4"
+OUT = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "output/demo/minihttpd-demo.mp4"
 CHROME = os.environ.get("CHROME") or shutil.which("google-chrome") or shutil.which("chromium") or ""
 GO = os.environ.get("GO") or shutil.which("go") or str(ROOT / "output" / "_toolchain" / "go" / "bin" / "go")
 FPS, COLS, ROWS = 30, 124, 21

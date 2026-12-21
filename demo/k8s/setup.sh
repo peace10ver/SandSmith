@@ -6,8 +6,8 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 source "$ROOT/demo/versions.env"
 K8S=$ROOT/output/_toolchain/k8s
 export KUBECONFIG=$K8S/kubeconfig PATH=$K8S:$PATH
-BIN=${BIN:-$ROOT/output/sandsmith-v81}
-LAYERS=${LAYERS:-$ROOT/output/demo/layers/nginx/$NGINX_VERSION}
+BIN=${BIN:-$ROOT/output/sandsmith-v87}
+LAYERS=${LAYERS:-$ROOT/output/repeat-v87dev/r1/layers/nginx/$NGINX_VERSION}
 echo "$SANDSMITH_SHA256  $BIN" | sha256sum -c --quiet
 [[ $("$BIN" version) == "sandsmith $SANDSMITH_VERSION" ]]
 kind get clusters | grep -qx "$KIND_CLUSTER" || kind create cluster --name "$KIND_CLUSTER" --image "$KIND_NODE_IMAGE"
