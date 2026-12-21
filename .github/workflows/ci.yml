@@ -22,6 +22,14 @@ jobs:
         run: go test ./...
       - name: Bench unit tests
         run: python3 -m unittest discover -s bench -p 'test_*.py'
+      - name: Formal verification
+        run: |
+          python3 -m venv "$RUNNER_TEMP/formal-venv"
+          "$RUNNER_TEMP/formal-venv/bin/pip" install -r tools/formal/requirements.txt
+          PYTHONPATH=tools "$RUNNER_TEMP/formal-venv/bin/python" -m unittest discover -s tools/formal -p 'test_*.py'
+          "$RUNNER_TEMP/formal-venv/bin/python" tools/verify_phase.py
+          "$RUNNER_TEMP/formal-venv/bin/python" tools/verify_concurrency.py --mode both --bound 16 --check-expectations --output "$RUNNER_TEMP/formal-concurrency.md"
+          cat "$RUNNER_TEMP/formal-concurrency.md" >> "$GITHUB_STEP_SUMMARY"
   # Attacks SandSmith found against itself (io_uring, a hijacked parent's exec,
   # /proc/self/mem); each must stay blocked. See docs/security-tests.md.
   bypass:

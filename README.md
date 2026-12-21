@@ -47,6 +47,7 @@ output/sandsmith diff --base baseline.json --head updated.json
 - [測試結果（最新：v0.8.1 18 支程式三輪）](docs/testing.md)
 - [安全測試：真實漏洞、官方測試套件、壓測與自我攻擊（v0.8.6）](docs/security-tests.md)
 - [Go CLI、Docker 兩層規則與 trace 格式](docs/go-recorder.md)
+- [Formal verification、Z3 與 policy refinement](docs/filter-verification.md)
 - [Dataset、評測方法與重現指令](bench/README.md)
 
 ```bash

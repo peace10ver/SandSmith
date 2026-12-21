@@ -122,12 +122,29 @@ func Build(trace *recorder.Trace, phase string, base []string) (*DockerProfile, 
 	}
 	sort.Strings(ordered)
 	rules := []syscallRule{{Names: ordered, Action: "SCMP_ACT_ALLOW"}}
-	// The serving phase gets socket() only for the address families it used.
-	if _, ok := names["socket"]; ok && phase == "runtime" && len(trace.RuntimeSocketFamilies) > 0 {
-		rules[0].Names = slices.DeleteFunc(ordered, func(name string) bool { return name == "socket" })
+	// The serving phase gets socket() only for the kinds it used (older
+	// traces: the address families, any type).
+	kinds := trace.RuntimeSockets
+	if len(kinds) == 0 {
 		for _, family := range trace.RuntimeSocketFamilies {
-			rules = append(rules, syscallRule{Names: []string{"socket"}, Action: "SCMP_ACT_ALLOW",
-				Args: []ruleArg{{Index: 0, Value: uint64(family), Op: "SCMP_CMP_EQ"}}})
+			kinds = append(kinds, recorder.SocketKind{Family: family, Type: -1, Protocol: -1})
+		}
+	}
+	if _, ok := names["socket"]; ok && phase == "runtime" && len(kinds) > 0 {
+		rules[0].Names = slices.DeleteFunc(ordered, func(name string) bool { return name == "socket" })
+		for _, kind := range kinds {
+			args := []ruleArg{{Index: 0, Value: uint64(kind.Family), Op: "SCMP_CMP_EQ"}}
+			if kind.Type >= 0 { // Docker's MASKED_EQ: value is the mask, valueTwo the datum
+				args = append(args, ruleArg{Index: 1, Value: recorder.SocketTypeMask, ValueTwo: uint64(kind.Type), Op: "SCMP_CMP_MASKED_EQ"})
+			}
+			if kind.Protocol < 0 {
+				rules = append(rules, syscallRule{Names: []string{"socket"}, Action: "SCMP_ACT_ALLOW", Args: args})
+				continue
+			}
+			for _, protocol := range kind.Protocols() { // conditions in one rule are ANDed: one rule per protocol
+				withProtocol := append(slices.Clone(args), ruleArg{Index: 2, Value: uint64(protocol), Op: "SCMP_CMP_EQ"})
+				rules = append(rules, syscallRule{Names: []string{"socket"}, Action: "SCMP_ACT_ALLOW", Args: withProtocol})
+			}
 		}
 	}
 	return &DockerProfile{

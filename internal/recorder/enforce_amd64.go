@@ -125,7 +125,7 @@ func allowNumber(number int) []unix.SockFilter {
 // still initializing (a master respawning workers) then never wait for the
 // supervisor, where a signal could fail them with EINTR, and ForkFilterBytes,
 // injected into each process that starts serving, denies its forks instead.
-func RuntimeFilterBytes(numbers, socketFamilies, notify []int, forkInKernel bool) []byte {
+func RuntimeFilterBytes(numbers []int, sockets []SocketKind, notify []int, forkInKernel bool) []byte {
 	const rest = unix.SECCOMP_RET_USER_NOTIF
 	instructions := []unix.SockFilter{
 		{Code: unix.BPF_LD | unix.BPF_W | unix.BPF_ABS, K: 4},
@@ -156,22 +156,17 @@ func RuntimeFilterBytes(numbers, socketFamilies, notify []int, forkInKernel bool
 			// supervisor denies executable memory to serving processes.
 			instructions = append(instructions, argGuard(number, 2, unix.PROT_EXEC, false, rest)...)
 		case unix.SYS_SOCKET:
-			if len(socketFamilies) == 0 {
+			if len(sockets) == 0 {
 				instructions = append(instructions, allowNumber(number)...)
 				break
 			}
-			// Only the address families the serving phase was recorded using:
-			// a web worker that opens AF_INET sockets cannot open AF_UNIX ones.
-			n := len(socketFamilies)
+			// Only the kinds the serving phase was recorded using: a worker
+			// that opens TCP sockets cannot open UDP or AF_UNIX ones.
+			body := socketGuards(sockets)
 			instructions = append(instructions,
-				unix.SockFilter{Code: unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K, Jf: uint8(n + 3), K: uint32(number)},
-				unix.SockFilter{Code: unix.BPF_LD | unix.BPF_W | unix.BPF_ABS, K: 16}) // args[0], low word
-			for k, family := range socketFamilies {
-				instructions = append(instructions, unix.SockFilter{Code: unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K, Jt: uint8(n - k), K: uint32(family)})
-			}
-			instructions = append(instructions,
-				unix.SockFilter{Code: unix.BPF_RET | unix.BPF_K, K: rest},
-				unix.SockFilter{Code: unix.BPF_RET | unix.BPF_K, K: unix.SECCOMP_RET_ALLOW})
+				unix.SockFilter{Code: unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K, Jt: 1, K: uint32(number)},
+				unix.SockFilter{Code: unix.BPF_JMP | unix.BPF_JA, K: uint32(len(body) + 1)})
+			instructions = append(append(instructions, body...), unix.SockFilter{Code: unix.BPF_RET | unix.BPF_K, K: rest})
 		case unix.SYS_CLONE:
 			if forkInKernel {
 				instructions = append(instructions, allowNumber(number)...)
@@ -186,6 +181,46 @@ func RuntimeFilterBytes(numbers, socketFamilies, notify []int, forkInKernel bool
 	}
 	instructions = append(instructions, unix.SockFilter{Code: unix.BPF_RET | unix.BPF_K, K: rest})
 	return filterBytes(instructions)
+}
+
+// socketGuards allows socket() for each kind: one block per kind that falls
+// through to the next on a mismatch. The caller returns rest after the last.
+func socketGuards(sockets []SocketKind) []unix.SockFilter {
+	type test struct { // a load and the values it may equal
+		load   []unix.SockFilter
+		values []int
+	}
+	load := func(offset uint32) unix.SockFilter { // low word of seccomp_data
+		return unix.SockFilter{Code: unix.BPF_LD | unix.BPF_W | unix.BPF_ABS, K: offset}
+	}
+	var body []unix.SockFilter
+	for _, kind := range sockets {
+		tests := []test{{[]unix.SockFilter{load(16)}, []int{kind.Family}}}
+		if kind.Type >= 0 {
+			tests = append(tests, test{[]unix.SockFilter{load(24), {Code: unix.BPF_ALU | unix.BPF_AND | unix.BPF_K, K: SocketTypeMask}}, []int{kind.Type}})
+		}
+		if kind.Protocol >= 0 {
+			tests = append(tests, test{[]unix.SockFilter{load(32)}, kind.Protocols()})
+		}
+		size := 1 // the closing RET ALLOW
+		for _, t := range tests {
+			size += len(t.load) + len(t.values)
+		}
+		var block []unix.SockFilter
+		for _, t := range tests {
+			block = append(block, t.load...)
+			for i, value := range t.values {
+				// a match skips the remaining alternatives; a mismatch on the last leaves the block
+				jump := unix.SockFilter{Code: unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K, Jt: uint8(len(t.values) - 1 - i), K: uint32(value)}
+				if i == len(t.values)-1 {
+					jump.Jf = uint8(size - len(block) - 1)
+				}
+				block = append(block, jump)
+			}
+		}
+		body = append(append(body, block...), unix.SockFilter{Code: unix.BPF_RET | unix.BPF_K, K: unix.SECCOMP_RET_ALLOW})
+	}
+	return body
 }
 
 // ForkFilterBytes denies a serving process new processes in the kernel:

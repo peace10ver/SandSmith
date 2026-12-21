@@ -85,6 +85,28 @@
         "$ref": "#/definitions/memoryMapEntry"
       }
     },
+    "scalar_observations": {
+      "type": "array",
+      "description": "Optional matched syscall exit evidence with guard-relevant scalar arguments.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["phase", "syscall_id", "syscall_name", "arguments", "success", "count"],
+        "properties": {
+          "phase": {"enum": ["init", "runtime"]},
+          "syscall_id": {"type": "integer", "minimum": 0},
+          "syscall_name": {"type": "string"},
+          "arguments": {"type": "array", "maxItems": 6, "items": {
+            "type": "object", "additionalProperties": false, "required": ["index", "value"],
+            "properties": {"index": {"type": "integer", "minimum": 0, "maximum": 5},
+                           "value": {"type": "integer", "minimum": 0, "maximum": 18446744073709551615}}
+          }},
+          "success": {"type": "boolean"},
+          "errno": {"type": "integer", "minimum": 0},
+          "count": {"type": "integer", "minimum": 1}
+        }
+      }
+    },
     "events": {
       "type": "array",
       "description": "Aggregated syscall records grouped by execution phase, syscall ID, and unique user-space call stack.",

@@ -9,6 +9,9 @@ on:
       - internal/**
       - action.yml
       - tools/action-review.sh
+      - tools/filter-bpf/**
+      - tools/formal/**
+      - tools/verify*.py
       - .github/workflows/syscall-review.yml
 permissions:
   contents: read
@@ -23,6 +26,7 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Record the base and head watchdog
+        id: record
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
@@ -42,9 +46,43 @@ jobs:
               --output "$work/raw.json" --explained-output "$RUNNER_TEMP/$version-trace.json" \
               -- "$work/watchdog"
           done
+      - name: Verify runtime policy refinement
+        env:
+          CHANGE_APPROVED: ${{ contains(github.event.pull_request.labels.*.name, 'syscall-change-approved') }}
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/formal-venv"
+          "$RUNNER_TEMP/formal-venv/bin/pip" install -r tools/formal/requirements.txt
+          go build -o "$RUNNER_TEMP/filter-bpf" ./tools/filter-bpf
+          for version in base head; do
+            "$RUNNER_TEMP/sandsmith" export --input "$RUNNER_TEMP/$version-trace.json" \
+              --output "$RUNNER_TEMP/$version-container.json" --runtime-output "$RUNNER_TEMP/$version-runtime.json"
+          done
+          options=()
+          if [[ "$CHANGE_APPROVED" == true ]]; then options+=(--report-only); fi
+          status=0
+          "$RUNNER_TEMP/formal-venv/bin/python" tools/verify_refinement.py \
+            --base "$RUNNER_TEMP/base-runtime.json" --head "$RUNNER_TEMP/head-runtime.json" \
+            --bpf-tool "$RUNNER_TEMP/filter-bpf" "${options[@]}" \
+            --output "$RUNNER_TEMP/formal-refinement.md" || status=$?
+          if [[ -f "$RUNNER_TEMP/formal-refinement.md" ]]; then
+            cat "$RUNNER_TEMP/formal-refinement.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          # Recorder traces contain attempts rather than successful-call contracts.
+          # Report candidates for both versions under the head policy for review.
+          "$RUNNER_TEMP/formal-venv/bin/python" tools/verify_availability.py \
+            --runtime-profile "$RUNNER_TEMP/head-runtime.json" --container-profile "$RUNNER_TEMP/head-container.json" \
+            --trace "$RUNNER_TEMP/base-trace.json" --trace "$RUNNER_TEMP/head-trace.json" \
+            --bpf-tool "$RUNNER_TEMP/filter-bpf" --report-only \
+            --output "$RUNNER_TEMP/formal-availability.md" || status=$?
+          if [[ -f "$RUNNER_TEMP/formal-availability.md" ]]; then
+            cat "$RUNNER_TEMP/formal-availability.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
       # New syscalls fail the check until a reviewer adds the
       # syscall-change-approved label; the report is produced either way.
       - uses: ./
+        if: ${{ !cancelled() && steps.record.outcome == 'success' }}
         id: review
         with:
           base: ${{ runner.temp }}/base-trace.json

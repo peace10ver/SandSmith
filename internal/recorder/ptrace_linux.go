@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -49,18 +50,19 @@ func getSyscallInfo(pid int) (syscallInfo, error) {
 	if errno != 0 {
 		return info, fmt.Errorf("PTRACE_GET_SYSCALL_INFO: %w", errno)
 	}
-	if size < 24 || (info.Operation == syscallEntry && size < 32) {
+	if size < 24 || (info.Operation == syscallEntry && size < 32) || (info.Operation == syscallExit && size < 33) {
 		return info, fmt.Errorf("short PTRACE_GET_SYSCALL_INFO response: %d bytes", size)
 	}
 	return info, nil
 }
 
 type task struct {
-	tgid        int
-	newborn     bool
-	awaitParent bool
-	lastSyscall string
-	breakpoint  *breakpoint
+	tgid          int
+	newborn       bool
+	awaitParent   bool
+	lastSyscall   string
+	pendingScalar *scalarEntry
+	breakpoint    *breakpoint
 }
 
 type eventKey struct {
@@ -70,17 +72,18 @@ type eventKey struct {
 }
 
 type session struct {
-	options    Options
-	arch       *arch.Info
-	trace      *Trace
-	start      time.Time
-	symbolizer *symbolizer
-	tasks      map[int]*task
-	seenTasks  map[int]bool
-	processes  map[int]bool
-	maps       map[int][]mapping
-	events     map[eventKey]int
-	phase      string
+	options      Options
+	arch         *arch.Info
+	trace        *Trace
+	start        time.Time
+	symbolizer   *symbolizer
+	tasks        map[int]*task
+	seenTasks    map[int]bool
+	processes    map[int]bool
+	maps         map[int][]mapping
+	events       map[eventKey]int
+	scalarEvents map[scalarKey]int
+	phase        string
 	// runtimeProcs holds the processes that crossed the transition themselves
 	// (or descend from one). Only they get the runtime layer: a supervisor
 	// such as nginx's master never accepts untrusted input and keeps the
@@ -221,6 +224,27 @@ func (s *session) addEvent(phase string, number int, name string, frames []Frame
 	s.trace.Events = append(s.trace.Events, Event{phase, number, name, 1, frames})
 }
 
+// scalarResult only joins a matched entry to its own thread's exit stop.
+// The PTRACE_GET_SYSCALL_INFO exit union holds rval in Number and is_error
+// in the first byte of Arguments. Unmatched exits are intentionally omitted.
+func (s *session) scalarResult(t *task, success bool, errno int64) {
+	if t.pendingScalar == nil {
+		return
+	}
+	entry := *t.pendingScalar
+	t.pendingScalar = nil
+	key := scalarKey{Entry: entry, Success: success, Errno: errno}
+	if index, ok := s.scalarEvents[key]; ok {
+		s.trace.ScalarObservations[index].Count++
+		return
+	}
+	if s.scalarEvents == nil {
+		s.scalarEvents = make(map[scalarKey]int)
+	}
+	s.scalarEvents[key] = len(s.trace.ScalarObservations)
+	s.trace.ScalarObservations = append(s.trace.ScalarObservations, entry.observation(success, errno))
+}
+
 func (s *session) syscallStop(pid int, t *task) error {
 	info, err := getSyscallInfo(pid)
 	if err != nil {
@@ -260,14 +284,26 @@ func (s *session) syscallStop(pid int, t *task) error {
 			// under the exec lock, not under the runtime allowlist
 			recordExec(s.trace.Paths, pid, name, info.Arguments)
 		}
+		if name == "execve" || name == "execveat" || name == "mmap" {
+			recordCode(s.trace.Paths, pid, name, info.Arguments)
+		}
 		s.addEvent(phase, number, name, s.frames(pid, t, info))
+		if s.options.ScalarEvidence {
+			entry := scalarEntryOf(phase, number, name, info.Arguments)
+			t.pendingScalar = &entry
+		}
 		recordPath(s.trace.Paths, pid, t.tgid, name, info.Arguments, inRuntime)
 		if inRuntime && !s.cwdRecorded[t.tgid] {
 			s.cwdRecorded[t.tgid] = true
 			recordWorkingDir(s.trace.Paths, pid)
 		}
 		if name == "socket" && inRuntime {
-			s.trace.RuntimeSocketFamilies = insertSorted(s.trace.RuntimeSocketFamilies, int(int32(info.Arguments[0])))
+			kind := SocketKindOf(info.Arguments)
+			s.trace.RuntimeSocketFamilies = insertSorted(s.trace.RuntimeSocketFamilies, kind.Family)
+			if !slices.Contains(s.trace.RuntimeSockets, kind) {
+				s.trace.RuntimeSockets = append(s.trace.RuntimeSockets, kind)
+				slices.SortFunc(s.trace.RuntimeSockets, CompareSocketKinds)
+			}
 		}
 		if name == "bind" || name == "connect" {
 			port, ok := inetPort(pid, info.Arguments[1], info.Arguments[2])
@@ -285,6 +321,14 @@ func (s *session) syscallStop(pid int, t *task) error {
 			}
 		}
 	} else if info.Operation == syscallExit {
+		if t.pendingScalar != nil {
+			isError := info.Arguments[0]&0xff != 0
+			var errNo int64
+			if isError {
+				errNo = -int64(info.Number)
+			}
+			s.scalarResult(t, !isError, errNo)
+		}
 		switch t.lastSyscall {
 		case "mmap", "mprotect", "munmap", "mremap":
 			delete(s.maps, t.tgid)
@@ -338,9 +382,17 @@ func (s *session) stop(pid int, status unix.WaitStatus) error {
 		if err != nil {
 			return err
 		}
+		execTask := t
 		if int(old) != pid {
+			if previous := s.tasks[int(old)]; previous != nil {
+				execTask = previous
+			}
 			delete(s.tasks, int(old))
 		}
+		if execTask.pendingScalar != nil && (execTask.pendingScalar.Name == "execve" || execTask.pendingScalar.Name == "execveat") {
+			s.scalarResult(execTask, true, 0)
+		}
+		t.pendingScalar = nil
 		delete(s.maps, t.tgid)
 		t.tgid = taskGroup(pid)
 		t.breakpoint = nil
@@ -574,6 +626,11 @@ func Record(ctx context.Context, options Options) (*Trace, error) {
 		s.trigger(root)
 	}
 	s.addEvent("init", info.SyscallNames["execve"], "execve", []Frame{})
+	if options.ScalarEvidence {
+		entry := scalarEntryOf("init", info.SyscallNames["execve"], "execve", [6]uint64{})
+		root.pendingScalar = &entry
+		s.scalarResult(root, true, 0)
+	}
 	if err := unix.PtraceSyscall(process.Pid, 0); err != nil {
 		return nil, err
 	}
@@ -581,6 +638,8 @@ func Record(ctx context.Context, options Options) (*Trace, error) {
 		return nil, err
 	}
 	complete = true
+	trace.Paths.loadCode(trace.BinaryPath) // the first exec is the launcher's, before tracing
+	trace.Paths.finish()
 	trace.DurationSec = time.Since(start).Seconds()
 	trace.Processes, trace.Tasks = len(s.processes), len(s.seenTasks)
 	s.symbolizer.explain(trace.Events)

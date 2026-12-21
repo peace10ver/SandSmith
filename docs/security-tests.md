@@ -46,7 +46,21 @@ v0.8.4 修了 #5 的一個退步：v0.8.3 的錄製器把服務開始後**任何
 
 #5 的第一版直接在 seccomp 拒絕初始化程序的 `execve`，結果 HAProxy 的 graceful reload（master 重新執行自己）誤擋 33%；改成 Landlock 的版本 HAProxy 回到 0%，parent 執行 `/bin/sh` 得到 EACCES，重新執行自己仍可以。用 seccomp 判斷 execve 的路徑參數會有 TOCTOU（路徑在呼叫者記憶體裡，檢查後可以換掉），Landlock 由 kernel 判斷沒有這個問題。
 
-回歸測試：`bench/bypass/run.sh [sandsmith binary]` 編譯三個攻擊程式（io_uring、parent exec、`/proc/self/mem`），用 SandSmith 錄製、匯出後在 `sandsmith run` 下攻擊自己，CI 的 `bypass` job 每次 push 都會跑。v0.8.3 四項全過；v0.8.1 在 io_uring 和 parent exec 兩項失敗。
+### v0.8.7 又找到、修好的 4 個
+
+`bench/bypass/escape.c` 模擬一個服務期間會連出 TCP 的服務，跨過切換點後依序試約 60 種逃脫手法（檔案、socket、程序、W^X、kernel 介面，清單見下一節）。v0.8.6 有 6 項成功，歸成 #6–#8 三個漏洞；`bench/bypass/persist.c` 找到 #9：
+
+| # | 漏洞 | 修正前 | 修正 |
+| --- | --- | --- | --- |
+| 6 | socket 只檢查 address family：錄到 TCP 的 `AF_INET`，同一個 family 的 UDP、ICMP ping 也能開。Landlock 的網路規則只管 TCP，UDP 封包可以送到任何位址（DNS 外洩這類） | `socket(AF_INET, SOCK_DGRAM)` 成功、封包送出 | 錄製 family＋type（`runtime_sockets`），只放行錄到的組合（`bench/bypass/udp.c`） |
+| 7 | type 也對了還不夠：`socket(AF_INET, SOCK_STREAM, IPPROTO_SCTP)`、`IPPROTO_MPTCP` 是 SOCK_STREAM，卻不是 TCP，Landlock 的 port 規則管不到 | connect 到沒錄過的 port 2375 通了（ECONNREFUSED，代表已送出） | protocol 也一起錄、一起檢查。明寫 inet 預設 protocol（STREAM 的 6、DGRAM 的 17）和 0 視為相同，用 `getaddrinfo` 結果開 socket 的程式不會被誤擋 |
+| 8 | 服務開始時的工作目錄一律可寫（為了 redis BGSAVE 寫進 `--dir`）。但工作目錄常常就是程式碼目錄：gunicorn 的 `/bench`（`bench_app.py`）、fastify 的 `/opt/app`（`app.js`）都被放行寫入。worker 改寫程式碼後，arbiter 下一次生出的 worker（或下一次重啟）在初始化階段執行攻擊者的程式碼，那時幾乎不受限制 | 在自己程式旁邊建立 `planted.py` 成功 | 初始化時從工作目錄底下讀過存在的檔案或執行過程式（程式碼、設定檔）時，這個目錄就不因「工作目錄」而可寫（第一版連不存在的檔案也算，redis 啟動時找 `dump.rdb`，BGSAVE 被誤擋）；訓練時真的寫過的目錄照舊（`TestWorkingDirNotWritableOverCode`） |
+
+| 9 | 資料目錄變成程式碼目錄：服務中的程序可以在可寫目錄（例如 PostgreSQL 的資料目錄）放一個 `.so` 或 script，再改設定（`ALTER SYSTEM SET shared_preload_libraries`）。下次啟動時初始化階段載入它，那時 runtime 層還不存在 | 重啟後初始化 `mmap` 了植入的函式庫，也執行了植入的 script | 錄製時記下執行過、以 PROT_EXEC 映射過的檔案；可寫目錄裡訓練時放過程式碼的，記成 `write_code`（例如 JVM 把 native 函式庫解壓到 `/tmp`）。launcher 在任何階段看到 `execve` 或可執行的檔案 `mmap` 指向其他可寫目錄時回 EACCES，印 `SANDSMITH_PLANTED_CODE_DENIED`（`TestPlantedCode`） |
+
+bench 的程式都以 nobody 執行、程式碼屬於 root，所以 #8 在 bench 裡會被 DAC 擋下；但很多容器以 root 執行，這時 Landlock 是唯一一道。
+
+回歸測試：`bench/bypass/run.sh [sandsmith binary]` 編譯六個攻擊程式（io_uring、parent exec、`/proc/self/mem`、UDP、escape、persist），用 SandSmith 錄製、匯出後在 `sandsmith run` 下攻擊自己（persist 會用同一份 profile 再啟動一次），CI 的 `bypass` job 每次 push 都會跑。v0.8.7 十一項全過；v0.8.6 在 UDP、escape、persist 三項失敗；v0.8.3 在 parent exec 失敗；v0.8.1 在 io_uring 和 parent exec 兩項失敗。
 
 ## 檢查過、已經防住的
 
@@ -54,10 +68,12 @@ v0.8.4 修了 #5 的一個退步：v0.8.3 的錄製器把服務開始後**任何
 - **io_uring 讀檔**：在切換前建立的 ring 和 worker，切換後開 `/etc/passwd` 仍得到 EACCES：Landlock 以提交者的身分判斷 ring 上的請求。
 - **經 `/proc/self/mem` 改寫自己的程式碼**（kernel 以 FOLL_FORCE 寫入，不需要 `mprotect`，可繞過 W^X）：不設防時改寫成功，SandSmith 下 `open("/proc/self/mem", O_RDWR)` 失敗，因為 Landlock 對 `/proc/self` 只給讀取。
 - **殺掉或暫停 launcher**：容器裡 launcher 是 PID 1，同一 namespace 送來的 SIGKILL／SIGSTOP 會被 kernel 忽略；即使 launcher 不是 PID 1 而被殺，沒有 listener 的通知回 ENOSYS，等於 fail closed（只會造成 DoS）。
+- **`escape.c` 的其他手法（v0.8.6 起就擋下）**：經 `/proc/self/root`、`/proc/self/cwd`、`/proc/1/root` 繞路讀 `/etc/passwd`（Landlock 依實際檔案判斷，不看走哪條路）；用初始化時開著的 `/etc` 目錄 fd 做 `openat`；`chdir("/")` 後用相對路徑；在可寫目錄建 symlink、hardlink 指向 `/etc/passwd`；`openat2`、`name_to_handle_at`；AF_UNIX、AF_NETLINK、AF_PACKET、raw socket、`socketpair`；connect 沒錄過的 TCP port、bind 新 port；`fork`、`vfork`、`clone`、`posix_spawn` 式的 `clone(CLONE_VM|CLONE_VFORK)`、`clone3`；`execve`、`ptrace`、`process_vm_readv`、`unshare(CLONE_NEWUSER)`、`setns`；RWX `mmap`、`mprotect`、`pkey_mprotect` 成可執行、檔案 `PROT_EXEC` 映射、`personality(READ_IMPLIES_EXEC)` 後的 RW 映射、`shmat(SHM_EXEC)`、`memfd_create`、`remap_file_pages`；`perf_event_open`、`bpf`、`userfaultfd`、`keyctl`、`add_key`、`io_uring_setup`、`ioctl(TIOCSTI)`、`mount`、x32 呼叫、不存在的 syscall 號碼、`setuid(0)`；i386 的 `int 0x80` 直接被 kill。殺掉 launcher 時目標程序跟著結束，不會變成沒人管的程序。
 - **危險 syscall**：18 支程式的 runtime 白名單沒有 `ptrace`、`process_vm_writev`、`memfd_create`、`execve`、`unshare`、`mount`、`bpf`、`userfaultfd`、`personality`、`pkey_mprotect`、`shmat`。常見的 `mremap`（保留原本的權限，做不出可執行記憶體）和 `tgkill`（同 uid 的程序能收到訊號，最多 DoS）沒有注入或逃逸能力。
 
 ## 還沒解決的限制
 
+- **初始化時就開好的 UDP socket 可以送到任何位址。** 服務若在初始化時建立 UDP socket（syslog、statsd、DNS resolver），worker 繼承這個 fd 後可以 `sendto` 任何位址；位址在 `sendmsg` 的結構裡，seccomp 看不到，Landlock 不管 UDP。`escape.c` 把這項標成 KNOWN。bench 的 18 支程式沒有這種 socket（haproxy 的 log 寫 stdout）。
 - **被劫持的 parent 仍能讀檔、送 UDP。** #5 只擋執行新程式。TCP 的 bind／connect 由 launcher 在啟動前套用的 Landlock 網路規則限制，整棵程序樹都適用；但初始化中的程序沒有路徑規則，能讀容器裡的任何檔案，UDP 也不受 Landlock 管。master 啟動時本來就讀 `/etc/passwd`（`User nobody`），重新執行自己時又要重讀，所以替它加路徑規則的效果有限，還沒做。
 - **正常會執行程式的服務**：見上面 RCE 的說明。Landlock 的執行權限可以做成路徑白名單（只准 `/usr/bin/convert`），v0.8.0 試過在 exec 前套用 Landlock 但破壞了啟動流程，還沒做。
 - **io_uring 開檔不會被錄到**：ring 上的操作不經過 ptrace，用 `--allow-io-uring` 的程式若在服務時經 ring 開新檔案，路徑不在 Landlock 規則裡，會被誤擋。MariaDB 只用 ring 讀寫已開的 fd，不受影響（而且預設已不用 io_uring）。

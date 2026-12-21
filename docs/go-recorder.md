@@ -86,15 +86,16 @@ runtime profile 接受 SandSmith 匯出的 ALLOW/ERRNO 白名單 JSON；參數�
 
 以下都由錄製結果自動產生，不需要手動設定。
 
-- **socket 只能開錄到的 address family**：錄製時記下 runtime 階段 `socket()` 的第一個參數（`runtime_socket_families`）。匯出時 runtime profile 改成每個 family 一條 `SCMP_CMP_EQ` 條件規則，launcher 的 BPF 也依此檢查（Z3 性質「socket outside recorded families cannot pass directly」）。舊 trace 沒有這個欄位時，socket 照舊不分 family。
+- **socket 只能開錄到的種類**：錄製時記下 runtime 階段 `socket()` 的 family、type（去掉 `SOCK_NONBLOCK`、`SOCK_CLOEXEC`）和 protocol（`runtime_sockets`，v0.8.7 起；舊欄位 `runtime_socket_families` 照舊寫）。inet 的 STREAM 明寫 `IPPROTO_TCP`、DGRAM 明寫 `IPPROTO_UDP` 時記成 0，兩種寫法都放行。匯出時每個種類一條規則：family `SCMP_CMP_EQ`、type `SCMP_CMP_MASKED_EQ`（mask 0xf）、protocol `SCMP_CMP_EQ`（預設 protocol 有兩種寫法時拆成兩條）；launcher 的 BPF 也依此檢查（Z3 性質「socket outside recorded (family, type, protocol) cannot pass directly」）。只檢查 family 不夠：TCP 的 `AF_INET` 也能開 UDP，`SOCK_STREAM` 也能是 SCTP 或 MPTCP，這些 Landlock 的 port 規則都管不到。只有 family 的舊 profile 照舊不分 type、protocol；更舊、沒有 family 的 trace，socket 不加條件。
 - **io_uring**：ring 上的 openat、socket、sendmsg 不經過 seccomp。實測一個服務程序在 `socket()` 被拒絕後，仍能經 ring 開 UDP socket 並送出封包（Landlock 只管 TCP）。所以 `sandsmith export` 預設從兩層都拿掉 `io_uring_setup`/`io_uring_enter`/`io_uring_register`，程式庫在 `io_uring_setup` 失敗時改用一般 syscall（和 Docker 預設 profile 相同）；一定要 io_uring 的程式用 `--allow-io-uring`。
 - **Landlock 網路規則**：錄製時記下所有 phase 的 `bind`、`connect` 目標 port（`net_ports`）。`sandsmith run` 在啟動目標之前，先讓自己的執行緒套用 Landlock（ABI 4 以上），只允許這些 TCP port；Landlock 會由子程序繼承，launcher 自己不會 bind/connect。錄到落在 kernel 臨時 port 範圍（`ip_local_port_range`）的 port 時，因為每次執行都不同，該方向標成 `bind_any`／`connect_any`，不做限制。UDP 不受 Landlock 管。
 - **Landlock 路徑規則**：程序跨過切換點時才套用（上面第 6 步），初始化不受限制，設定檔改成在新目錄寫 log 也能啟動。（2026-12-20 試過在 exec 前就套用、初始化讀取記確切檔案的版本 v0.8.0：設定一改就啟動失敗，nginx 的 extended suite 全部誤擋，所以改回在切換時套用。）錄製時記下（`paths`）：
-  - `write`：任何 phase 建立、寫入、刪除檔案所在的目錄，以及程序開始服務時的工作目錄（redis 的 `--dir` 這類設定，只在 BGSAVE 這種訓練沒跑到的功能才會在那裡寫檔）。
+  - `write`：任何 phase 建立、寫入、刪除檔案所在的目錄，以及程序開始服務時的工作目錄（redis 的 `--dir` 這類設定，只在 BGSAVE 這種訓練沒跑到的功能才會在那裡寫檔）。v0.8.7 起，初始化時從工作目錄底下讀過（存在的）檔案或執行過程式的話（`WORKDIR /app` 裡的 `app.py`），工作目錄不因這條規則而可寫。不存在的檔案不算：redis 啟動時找工作目錄裡的 `dump.rdb`，第一版把它算進去，BGSAVE 因此被誤擋：worker 改寫自己的程式碼後，下一個 worker 會在初始化階段執行它。
   - `read`：runtime 階段讀取檔案所在的目錄（檔案伺服器會讀訓練沒讀過的檔案）。
   - `/proc/<自己的 pid>/…` 記成 `/proc/self/…`；別的程序的 `/proc/<pid>` 不記；`/proc` 底下一律不給寫入權（寫 `/proc/self/mem` 可以繞過 W^X）。`/dev/shm`、`/dev/mqueue` 底下每次執行名稱都不同（例如 `PostgreSQL.<亂數>`），所以記錄整個目錄。
   - 套用時依路徑當下的種類決定權限：目錄保留目錄權限；一般檔案與裝置只給檔案權限。規則在目標程序裡開啟路徑，所以 `/proc/self` 指向該程序自己。錄製時存在、執行時不存在的路徑，以及 `/dev/stderr` 背後的 pipe 這類無法設規則的東西，略過並印出 `SANDSMITH_LANDLOCK_RULE_SKIPPED`（每個執行緒各印一次）。少一條規則只會讓權限更小。程式之後才建立的目錄，會落在已記錄的可寫父目錄底下。
   - 有路徑規則時，runtime 層才另外放行 `openat`、`mkdirat`、`unlinkat`、`renameat2`、`truncate` 等路徑型 syscall（`recorder.LandlockPathCalls`），路徑由 Landlock 判斷。
+  - `write_code`（v0.8.7 起）：可寫目錄裡，訓練時有程式從那裡執行或以 PROT_EXEC 映射檔案的（JVM 把 native 函式庫解壓到 `/tmp`）。launcher 在任何階段看到 `execve`、`execveat` 或可執行的檔案 `mmap` 指向其他可寫目錄時回 EACCES（像 noexec 掛載），印 `SANDSMITH_PLANTED_CODE_DENIED`。資料目錄因此不會變成程式碼目錄：服務期間植入的 `.so` 或 script，下次啟動時在初始化階段也載入不了。`mprotect` 把檔案映射改成可執行不在檢查範圍內；`execve` 的路徑從呼叫者記憶體讀，理論上可以在檢查後換掉，但這時呼叫者是載入被植入檔案的正常程式，不是攻擊者的程式碼。
   - 已知限制：服務期間才寫的新目錄（log rotation 換到沒錄過的目錄）會被擋，例如 nginx extended suite 的 `nginx_log_rotation`。
 - **phase 依程序判斷**：每個 syscall 記在發出它的程序自己的 phase 底下。某個 worker 開始服務時，其他還在初始化的程序不會被算進 runtime。這和 runtime 層的安裝範圍一致（`TestPhaseFollowsProcess`）。
 - **`--allow-from` 的呼叫鏈檢查**：

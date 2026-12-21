@@ -16,8 +16,8 @@ import (
 
 func TestSupervisorDecide(t *testing.T) {
 	sv := &supervisor{
-		allowed:  map[int]bool{unix.SYS_MMAP: true, unix.SYS_CLONE: true, unix.SYS_SOCKET: true, unix.SYS_READ: true},
-		families: map[int]bool{unix.AF_INET: true},
+		allowed: map[int]bool{unix.SYS_MMAP: true, unix.SYS_CLONE: true, unix.SYS_SOCKET: true, unix.SYS_READ: true},
+		sockets: []SocketKind{{unix.AF_INET, unix.SOCK_STREAM, 0}, {unix.AF_INET6, -1, -1}, {unix.AF_INET, unix.SOCK_RAW, 0}},
 	}
 	for _, tc := range []struct {
 		name    string
@@ -33,8 +33,14 @@ func TestSupervisorDecide(t *testing.T) {
 		{"mprotect executable outside allowlist", true, unix.SYS_MPROTECT, [6]uint64{2: unix.PROT_EXEC}, denyExecutableMemory},
 		{"thread", true, unix.SYS_CLONE, [6]uint64{unix.CLONE_THREAD | unix.CLONE_VM}, allowCall},
 		{"process", true, unix.SYS_CLONE, [6]uint64{uint64(unix.SIGCHLD)}, checkCaller},
-		{"recorded family", true, unix.SYS_SOCKET, [6]uint64{unix.AF_INET}, allowCall},
-		{"other family", true, unix.SYS_SOCKET, [6]uint64{unix.AF_UNIX}, checkCaller},
+		{"recorded kind", true, unix.SYS_SOCKET, [6]uint64{unix.AF_INET, unix.SOCK_STREAM | unix.SOCK_NONBLOCK | unix.SOCK_CLOEXEC}, allowCall},
+		{"recorded kind, protocol named", true, unix.SYS_SOCKET, [6]uint64{unix.AF_INET, unix.SOCK_STREAM, unix.IPPROTO_TCP}, allowCall},
+		{"recorded family, other type", true, unix.SYS_SOCKET, [6]uint64{unix.AF_INET, unix.SOCK_DGRAM}, checkCaller},
+		{"invalid protocol is not the default for raw sockets", true, unix.SYS_SOCKET, [6]uint64{unix.AF_INET, unix.SOCK_RAW, 0xffffffff}, checkCaller},
+		{"SCTP behind SOCK_STREAM", true, unix.SYS_SOCKET, [6]uint64{unix.AF_INET, unix.SOCK_STREAM, unix.IPPROTO_SCTP}, checkCaller},
+		{"MPTCP behind SOCK_STREAM", true, unix.SYS_SOCKET, [6]uint64{unix.AF_INET, unix.SOCK_STREAM, 262}, checkCaller},
+		{"family recorded without a type", true, unix.SYS_SOCKET, [6]uint64{unix.AF_INET6, unix.SOCK_DGRAM}, allowCall},
+		{"other family", true, unix.SYS_SOCKET, [6]uint64{unix.AF_UNIX, unix.SOCK_STREAM}, checkCaller},
 		{"outside allowlist", true, unix.SYS_EXECVE, [6]uint64{}, checkCaller},
 	} {
 		if got := sv.decide(tc.runtime, tc.number, tc.args); got != tc.want {
@@ -144,5 +150,36 @@ func TestWritableCode(t *testing.T) {
 		"7f0000000000-7f0000001000 rw-s 00000000 00:05 77 /dev/zero (deleted)\n"
 	if writableCode(jvm) != 1 || writableCode(beam) != 1 || writableCode(plain) != 0 {
 		t.Fatalf("writableCode = %d %d %d", writableCode(jvm), writableCode(beam), writableCode(plain))
+	}
+}
+
+// Audit the ordering of the actual Go phase/hold/decide methods. No fake
+// notification is sent to the kernel; the kernel ID validity race is modeled
+// separately. This documents the stale snapshot found by the Z3 model.
+func TestPhaseSnapshotInterleavingAudit(t *testing.T) {
+	sv := &supervisor{
+		allowed: map[int]bool{unix.SYS_READ: true}, transition: unix.SYS_GETPID,
+		forkFilter: ForkFilterBytes(), launcher: os.Getppid(),
+		procs: map[int]procPhase{}, held: map[int][]seccompNotif{},
+	}
+	tgid, observedRuntime, _, err := sv.phase(os.Getpid(), unix.SYS_EXECVE)
+	if err != nil || observedRuntime {
+		t.Fatalf("initial phase: runtime=%t, err=%v", observedRuntime, err)
+	}
+	_, currentRuntime, confining, err := sv.phase(os.Getpid(), unix.SYS_GETPID)
+	if err != nil || !currentRuntime || !confining {
+		t.Fatalf("transition: runtime=%t, confine=%t, err=%v", currentRuntime, confining, err)
+	}
+	// Model the confiner's successful release while worker one is paused
+	// between phase() and hold(), then resume its original notification.
+	sv.mu.Lock()
+	delete(sv.held, tgid)
+	sv.mu.Unlock()
+	if sv.hold(tgid, seccompNotif{ID: 1}) {
+		t.Fatal("completed confinement still holds notifications")
+	}
+	if sv.decide(observedRuntime, unix.SYS_EXECVE, [6]uint64{}) != allowCall ||
+		sv.decide(currentRuntime, unix.SYS_EXECVE, [6]uint64{}) != checkCaller {
+		t.Fatal("phase snapshot interleaving differs from the audited model")
 	}
 }
