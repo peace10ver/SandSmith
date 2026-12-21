@@ -11,21 +11,23 @@ import (
 // RawTrace is the existing Python recorder's v1 data contract. An optional
 // event-local map list is used only for ambiguous address spaces after exec.
 type RawTrace struct {
-	SchemaVersion  string      `json:"schema_version"`
-	RecordedAt     string      `json:"recorded_at"`
-	Arch           string      `json:"arch"`
-	KernelRelease  string      `json:"kernel_release,omitempty"`
-	BinaryPath     string      `json:"binary_path"`
-	PID            int         `json:"pid"`
-	TransitionFunc *string     `json:"transition_func"`
-	UprobeAttached bool        `json:"uprobe_attached"`
-	DurationSec    float64     `json:"duration_sec"`
-	MemoryMaps     []MemoryMap `json:"memory_maps"`
-	Events         []RawEvent  `json:"events"`
+	SchemaVersion      string              `json:"schema_version"`
+	RecordedAt         string              `json:"recorded_at"`
+	Arch               string              `json:"arch"`
+	KernelRelease      string              `json:"kernel_release,omitempty"`
+	BinaryPath         string              `json:"binary_path"`
+	PID                int                 `json:"pid"`
+	TransitionFunc     *string             `json:"transition_func"`
+	UprobeAttached     bool                `json:"uprobe_attached"`
+	DurationSec        float64             `json:"duration_sec"`
+	MemoryMaps         []MemoryMap         `json:"memory_maps"`
+	Events             []RawEvent          `json:"events"`
+	ScalarObservations []ScalarObservation `json:"scalar_observations,omitempty"`
 	// RuntimeSocketFamilies is optional (schema 1.1); absent in older traces.
-	RuntimeSocketFamilies []int      `json:"runtime_socket_families,omitempty"`
-	NetPorts              *NetPorts  `json:"net_ports,omitempty"`
-	Paths                 *FilePaths `json:"paths,omitempty"`
+	RuntimeSocketFamilies []int        `json:"runtime_socket_families,omitempty"`
+	RuntimeSockets        []SocketKind `json:"runtime_sockets,omitempty"`
+	NetPorts              *NetPorts    `json:"net_ports,omitempty"`
+	Paths                 *FilePaths   `json:"paths,omitempty"`
 }
 
 type MemoryMap struct {
@@ -102,7 +104,8 @@ func (t *Trace) Raw() (*RawTrace, error) {
 		SchemaVersion: "1.0.0", RecordedAt: time.Now().UTC().Format(time.RFC3339Nano),
 		Arch: t.Arch, KernelRelease: t.KernelRelease, BinaryPath: t.BinaryPath, PID: t.PID,
 		DurationSec: t.DurationSec, MemoryMaps: []MemoryMap{}, Events: []RawEvent{},
-		RuntimeSocketFamilies: t.RuntimeSocketFamilies, NetPorts: t.NetPorts, Paths: t.Paths,
+		RuntimeSocketFamilies: t.RuntimeSocketFamilies, RuntimeSockets: t.RuntimeSockets, NetPorts: t.NetPorts, Paths: t.Paths,
+		ScalarObservations: t.ScalarObservations,
 	}
 	if t.Transition.Method != "none" {
 		value := t.Transition.Value
@@ -164,7 +167,8 @@ func ExplainRaw(raw *RawTrace) (*Trace, error) {
 		SchemaVersion: "2.0.0", Backend: "ptrace", RecordedAt: raw.RecordedAt, Arch: raw.Arch,
 		KernelRelease: raw.KernelRelease, BinaryPath: raw.BinaryPath, PID: raw.PID,
 		DurationSec: raw.DurationSec, Events: []Event{}, Transition: Transition{Method: "none"},
-		RuntimeSocketFamilies: raw.RuntimeSocketFamilies, NetPorts: raw.NetPorts, Paths: raw.Paths,
+		RuntimeSocketFamilies: raw.RuntimeSocketFamilies, RuntimeSockets: raw.RuntimeSockets, NetPorts: raw.NetPorts, Paths: raw.Paths,
+		ScalarObservations: raw.ScalarObservations,
 	}
 	if raw.TransitionFunc != nil {
 		t.Transition = Transition{Method: "legacy", Value: *raw.TransitionFunc}
@@ -229,7 +233,7 @@ func LegacyExplained(raw *RawTrace, trace *Trace) map[string]any {
 	}
 	summary := trace.Summary
 	summary.RuntimeReductionPercent = math.Round(summary.RuntimeReductionPercent*100) / 100
-	return map[string]any{
+	result := map[string]any{
 		"schema_version": raw.SchemaVersion, "recorded_at": raw.RecordedAt,
 		"explained_at": time.Now().UTC().Format(time.RFC3339Nano), "arch": raw.Arch,
 		"kernel_release": raw.KernelRelease, "binary_path": raw.BinaryPath, "pid": raw.PID,
@@ -237,4 +241,8 @@ func LegacyExplained(raw *RawTrace, trace *Trace) map[string]any {
 		"duration_sec": raw.DurationSec, "memory_maps": raw.MemoryMaps,
 		"summary": summary, "events": events,
 	}
+	if len(trace.ScalarObservations) > 0 {
+		result["scalar_observations"] = trace.ScalarObservations
+	}
+	return result
 }

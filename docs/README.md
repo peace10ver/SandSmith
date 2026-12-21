@@ -11,5 +11,6 @@
 | [kubescape-benchmark.md](kubescape-benchmark.md) | Kubescape 錄製、LIST／GET 踩坑紀錄與評測 |
 | [seccomp-upgrade-issues.md](seccomp-upgrade-issues.md) | 公開 seccomp 升級回歸 issue 統計 |
 | [github-action.md](github-action.md) | PR syscall 回歸檢查的使用方式 |
-| [filter-verification.md](filter-verification.md) | 使用 Z3 驗證 launcher 實際 BPF 指令 |
+| [filter-verification.md](filter-verification.md) | Z3 驗證 BPF、seccomp stack、policy refinement 與 phase transition |
+| [formal-verification-todo.md](formal-verification-todo.md) | Supervisor、Ptrace、Landlock 並行安全性與 availability evidence 待辦 |
 | [setup.md](setup.md) | 開發環境：工具版本、位置、Kubescape 叢集、刪除方式 |

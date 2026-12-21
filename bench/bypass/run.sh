@@ -8,10 +8,10 @@ cd "$(dirname "$0")"
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 cp ./*.c "$work"; mkdir -p "$work/data"; echo hello > "$work/data/app.txt"; chmod -R a+rwX "$work"
 docker run --rm -v "$work:/w" -w /w sandsmith-bench-base:1 sh -c \
-  'gcc -O2 -static -o io_uring io_uring.c && gcc -O1 -static -o proc_self_mem proc_self_mem.c && gcc -O2 -o parent_exec parent_exec.c'
-run() {  # program, environment for the attack run
+  'gcc -O2 -static -o io_uring io_uring.c && gcc -O1 -static -o proc_self_mem proc_self_mem.c && gcc -O2 -o parent_exec parent_exec.c && gcc -O2 -static -o udp udp.c && gcc -O1 -static -o escape escape.c && gcc -O1 -static -o persist persist.c'
+run() {  # program, environment for the attack run, working directory (default /tmp)
   docker run --rm --security-opt seccomp=unconfined --cap-drop=ALL --user 65534:65534 --security-opt no-new-privileges \
-    -v "$work:/w" -v "$work/data:/data" -v "$BIN:/bench/sandsmith:ro" -w /tmp sandsmith-bench-base:1 sh -c "
+    -v "$work:/w" -v "$work/data:/data" -v "$BIN:/bench/sandsmith:ro" -w "${3:-/tmp}" sandsmith-bench-base:1 sh -c "
     /bench/sandsmith record --output /tmp/raw.json --transition-syscall getpgrp -- /w/$1 >/dev/null 2>&1
     /bench/sandsmith export --input /tmp/raw.json --output /tmp/c.json --runtime-output /tmp/r.json
     env $2 /bench/sandsmith run --runtime-profile /tmp/r.json --transition-syscall getpgrp -- /w/$1 2>&1"
@@ -31,4 +31,19 @@ out=$(run parent_exec WORKER=1)
 check "serving worker cannot exec the helper's program" "$out" "^uid=" "WORKER_EXEC_DENIED"
 out=$(run proc_self_mem ATTACK=1)
 check "no code patching through /proc/self/mem" "$out" "CODE_PATCHED" "ATTACK open"
+out=$(run udp ATTACK=1)
+check "TCP client cannot open a UDP socket (exfiltration)" "$out" "UDP_SENT|TCP_DENIED" "UDP_BLOCKED"
+out=$(run escape ATTACK=1 /w) || true  # the program dies with the launcher
+check "about 60 escapes from a serving TCP client (files, sockets, processes, W^X, kernel interfaces)" "$out" "ESCAPED" "blocked setuid 0"
+check "killing the launcher takes the program down (fail closed)" "$out" "after killing the launcher" "info killing the launcher"
+out=$(run escape "ATTACK=1 INT80=1" /w) || true
+check "i386 int 0x80 kills the program" "$out" "ESCAPED int80" "SANDSMITH_RUNTIME_APPLIED"
+# Persistence: plant while serving, then start again with the same profile and load it during initialization.
+out=$(docker run --rm --security-opt seccomp=unconfined --cap-drop=ALL --user 65534:65534 --security-opt no-new-privileges \
+  -v "$work:/w" -v "$work/data:/data" -v "$BIN:/bench/sandsmith:ro" -w /tmp sandsmith-bench-base:1 sh -c "
+  /bench/sandsmith record --output /tmp/raw.json --transition-syscall getpgrp -- /w/persist >/dev/null 2>&1
+  /bench/sandsmith export --input /tmp/raw.json --output /tmp/c.json --runtime-output /tmp/r.json
+  PLANT=1 /bench/sandsmith run --runtime-profile /tmp/r.json --transition-syscall getpgrp -- /w/persist 2>&1
+  RESTART=1 /bench/sandsmith run --runtime-profile /tmp/r.json --transition-syscall getpgrp -- /w/persist 2>&1")
+check "code planted in the data directory does not load at the next start" "$out" "ESCAPED|PLANTED_PROGRAM_RAN" "planted library=4 script=35"
 exit $failed

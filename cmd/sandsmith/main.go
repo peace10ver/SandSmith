@@ -57,6 +57,7 @@ func record(args []string, enforcing bool) (int, error) {
 	transitionFunc := flags.String("transition-func", "", "switch phase at an ELF function symbol (record only, amd64)")
 	transitionAfter := flags.Duration("transition-after", 0, "switch phase after elapsed time")
 	stackDepth := flags.Int("stack-depth", defaultDepth, "maximum number of user stack frames; 0 disables stacks")
+	scalarEvidence := flags.Bool("scalar-evidence", false, "record guard arguments and syscall exit status (record only)")
 	allowFrom := map[string][]string{}
 	flags.Func("allow-from", "FUNC=SYSCALL,... calls made within FUNC may also use these syscalls; repeatable (run)", func(value string) error {
 		function, list, ok := strings.Cut(value, "=")
@@ -89,10 +90,14 @@ func record(args []string, enforcing bool) (int, error) {
 	if *output == "-" || *explainedOutput == "-" || *profileOutput == "-" {
 		stdout = os.Stderr
 	}
-	var runtimeIDs, socketFamilies []int
+	var runtimeIDs []int
+	var sockets []recorder.SocketKind
 	var landlockNet *recorder.NetPorts
 	var landlockPaths *recorder.FilePaths
 	if enforcing {
+		if *scalarEvidence {
+			return 1, errors.New("--scalar-evidence is supported by record")
+		}
 		if *runtimePath == "" {
 			return 1, errors.New("run requires --runtime-profile")
 		}
@@ -101,7 +106,7 @@ func record(args []string, enforcing bool) (int, error) {
 			return 1, err
 		}
 		architecture := map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[runtime.GOARCH]
-		runtimeIDs, socketFamilies, err = profile.ReadRuntime(data, architecture)
+		runtimeIDs, sockets, err = profile.ReadRuntime(data, architecture)
 		if err != nil {
 			return 1, err
 		}
@@ -116,7 +121,7 @@ func record(args []string, enforcing bool) (int, error) {
 	defer cancel()
 	options := recorder.Options{
 		Command: flags.Args(), Duration: *duration, TransitionSyscall: *transitionSyscall,
-		TransitionFunc: *transitionFunc, TransitionAfter: *transitionAfter, StackDepth: *stackDepth, Stdout: stdout, RuntimeSyscalls: runtimeIDs, SocketFamilies: socketFamilies, LandlockNet: landlockNet, LandlockPaths: landlockPaths,
+		TransitionFunc: *transitionFunc, TransitionAfter: *transitionAfter, StackDepth: *stackDepth, ScalarEvidence: *scalarEvidence, Stdout: stdout, RuntimeSyscalls: runtimeIDs, Sockets: sockets, LandlockNet: landlockNet, LandlockPaths: landlockPaths,
 		AllowFrom: allowFrom,
 	}
 	run := recorder.Record

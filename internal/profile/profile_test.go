@@ -114,8 +114,9 @@ func TestRuntimeBaseHasNoPathOrCreateCalls(t *testing.T) {
 
 func TestRuntimeSocketFamilies(t *testing.T) {
 	trace := &recorder.Trace{Arch: "x86_64", RuntimeSocketFamilies: []int{2, 10},
-		NetPorts: &recorder.NetPorts{Bind: []int{8080}, Connect: []int{}, ConnectAny: true},
-		Paths:    &recorder.FilePaths{Write: []string{"/data"}, Read: []string{}}, Events: []recorder.Event{
+		RuntimeSockets: []recorder.SocketKind{{Family: 2, Type: 1}, {Family: 10, Type: 1}, {Family: 16, Type: 3, Protocol: 0}},
+		NetPorts:       &recorder.NetPorts{Bind: []int{8080}, Connect: []int{}, ConnectAny: true},
+		Paths:          &recorder.FilePaths{Write: []string{"/data"}, Read: []string{}}, Events: []recorder.Event{
 			{Phase: "runtime", SyscallID: 41, SyscallName: "socket", Count: 1}, {Phase: "runtime", SyscallID: 0, SyscallName: "read", Count: 1}}}
 	_, runtime, err := BuildLayers(trace, nil, false)
 	if err != nil {
@@ -125,26 +126,33 @@ func TestRuntimeSocketFamilies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ids, families, err := ReadRuntime(data, "x86_64")
+	ids, kinds, err := ReadRuntime(data, "x86_64")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(families, []int{2, 10}) || !slices.Contains(ids, 41) { // 41 = socket on x86_64
-		t.Fatalf("families %v, socket in ids %v", families, slices.Contains(ids, 41))
+	if !reflect.DeepEqual(kinds, trace.RuntimeSockets) || !slices.Contains(ids, 41) { // 41 = socket on x86_64
+		t.Fatalf("kinds %v, socket in ids %v", kinds, slices.Contains(ids, 41))
 	}
 	net, paths, err := ReadLandlock(data)
 	if err != nil || !reflect.DeepEqual(net, trace.NetPorts) || !reflect.DeepEqual(paths, trace.Paths) {
 		t.Fatalf("Landlock round trip: %+v %+v %v", net, paths, err)
 	}
-	if !strings.Contains(CPolicy(runtime), "SCMP_SYS(socket), 1, SCMP_A0(SCMP_CMP_EQ, 10)") {
-		t.Fatal("C policy lost the socket family condition")
+	if !strings.Contains(CPolicy(runtime), "SCMP_SYS(socket), 3, SCMP_A0(SCMP_CMP_EQ, 10), SCMP_A1(SCMP_CMP_MASKED_EQ, 15, 1), SCMP_A2(SCMP_CMP_EQ, 6)") {
+		t.Fatal("C policy lost the socket kind condition")
 	}
-	// Older traces carry no families: socket stays unconditional.
+	// Older traces carry families only: any type of those families.
+	trace.RuntimeSockets = nil
+	_, runtime, _ = BuildLayers(trace, nil, false)
+	data, _ = json.Marshal(runtime)
+	if _, kinds, _ := ReadRuntime(data, "x86_64"); !reflect.DeepEqual(kinds, []recorder.SocketKind{{Family: 2, Type: -1, Protocol: -1}, {Family: 10, Type: -1, Protocol: -1}}) {
+		t.Fatalf("family-only kinds %v", kinds)
+	}
+	// Still older traces carry no families: socket stays unconditional.
 	trace.RuntimeSocketFamilies = nil
 	_, runtime, _ = BuildLayers(trace, nil, false)
 	data, _ = json.Marshal(runtime)
-	if _, families, _ := ReadRuntime(data, "x86_64"); families != nil {
-		t.Fatalf("unconditional socket must yield no families, got %v", families)
+	if _, kinds, _ := ReadRuntime(data, "x86_64"); kinds != nil {
+		t.Fatalf("unconditional socket must yield no kinds, got %v", kinds)
 	}
 	bad := []byte(`{"defaultAction":"SCMP_ACT_ERRNO","architectures":["SCMP_ARCH_X86_64"],"syscalls":[{"names":["socket"],"action":"SCMP_ACT_ALLOW","args":[{"index":1,"value":1,"valueTwo":0,"op":"SCMP_CMP_EQ"}]}]}`)
 	if _, _, err := ReadRuntime(bad, "x86_64"); err == nil {

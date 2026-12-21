@@ -110,7 +110,8 @@ const (
 	allowCall verdict = iota
 	denyCall
 	denyExecutableMemory
-	checkCaller // outside the allowlist: an --allow-from caller may still use it
+	checkCaller     // outside the allowlist: an --allow-from caller may still use it
+	denyPlantedCode // running or mapping code from a writable directory that held none in training
 )
 
 type procPhase struct {
@@ -122,7 +123,7 @@ type procPhase struct {
 type supervisor struct {
 	listener   int
 	allowed    map[int]bool
-	families   map[int]bool // nil: any family
+	sockets    []SocketKind // nil: any socket
 	transition int          // syscall number, -1 for none
 	after      time.Duration
 	start      time.Time
@@ -132,6 +133,7 @@ type supervisor struct {
 	root       int
 	rules      []landlockRule // nil: no Landlock path rules
 	execs      []string       // programs the exec lock lets initializing processes run
+	paths      *FilePaths     // nil: no Landlock path rules, no planted-code check
 	forkFilter []byte         // injected at the transition: forks denied in the kernel (nil: the supervisor judges them)
 	handled    uint64
 
@@ -166,7 +168,7 @@ func (sv *supervisor) decide(inRuntime bool, number int, args [6]uint64) verdict
 		return checkCaller
 	case number == unix.SYS_CLONE && args[0]&unix.CLONE_THREAD == 0:
 		return checkCaller // a new process, not a thread
-	case number == unix.SYS_SOCKET && sv.families != nil && !sv.families[int(int32(args[0]))]:
+	case number == unix.SYS_SOCKET && sv.sockets != nil && !slices.ContainsFunc(sv.sockets, func(k SocketKind) bool { return k.Allows(SocketKindOf(args)) }):
 		return checkCaller
 	}
 	return allowCall
@@ -579,12 +581,21 @@ func (sv *supervisor) handle(n seccompNotif) {
 	if v == denyExecutableMemory && sv.jit(tgid) {
 		v = allowCall
 	}
+	planted := ""
+	if v == allowCall && sv.paths != nil {
+		if path := codeTarget(int(n.Pid), number, n.Data.Args); path != "" && sv.paths.Planted(path) {
+			v, planted = denyPlantedCode, path
+		}
+	}
 	switch v {
 	case allowCall:
 		resp.Flags = unix.SECCOMP_USER_NOTIF_FLAG_CONTINUE
 	case denyExecutableMemory:
 		resp.Error = -int32(unix.EPERM)
 		sv.reportOnce("SANDSMITH_WX_DENIED syscall=" + sv.name(number))
+	case denyPlantedCode: // EACCES, as from a noexec mount
+		resp.Error = -int32(unix.EACCES)
+		sv.reportOnce(fmt.Sprintf("SANDSMITH_PLANTED_CODE_DENIED syscall=%s path=%s", sv.name(number), planted))
 	default:
 		resp.Error = -int32(unix.EPERM)
 		sv.reportOnce(fmt.Sprintf("SANDSMITH_RUNTIME_DENIED syscall=%s errno=1", sv.name(number)))
@@ -797,7 +808,6 @@ func Enforce(ctx context.Context, options Options) (*Trace, error) {
 		defer cancel()
 	}
 	start := time.Now()
-	numbers := slices.Clone(options.RuntimeSyscalls)
 	env := preloadUnwinder(os.Environ(), unwinderPaths)
 	cfg := stage2Config{Executable: executable, Argv: options.Command, Env: env}
 	var rules []landlockRule
@@ -809,48 +819,35 @@ func Enforce(ctx context.Context, options Options) (*Trace, error) {
 			return nil, fmt.Errorf("landlock: %w", err)
 		}
 		rules = append([]landlockRule{}, landlockRules(options.LandlockPaths)...)
-		for _, name := range LandlockPathCalls { // seccomp cannot judge a path, Landlock can
-			if number, ok := info.SyscallNames[name]; ok && !slices.Contains(numbers, number) {
-				numbers = append(numbers, number)
-			}
-		}
 		fmt.Fprintf(os.Stderr, "SANDSMITH_LANDLOCK_PATHS write=%v read=%v\n", options.LandlockPaths.Write, options.LandlockPaths.Read)
 	}
 	sv := &supervisor{
 		allowed: map[int]bool{}, transition: -1, after: options.TransitionAfter, start: start,
 		allowFrom: map[string]map[int]bool{}, names: info.SyscallNumbers, launcher: os.Getpid(),
-		rules: rules, handled: handled, execs: execs,
+		rules: rules, handled: handled, execs: execs, paths: options.LandlockPaths,
 		procs: map[int]procPhase{}, held: map[int][]seccompNotif{}, reported: map[string]bool{}, symbolizer: newSymbolizer(),
 	}
 	defer sv.symbolizer.close()
-	for _, number := range numbers {
-		sv.allowed[number] = true
-	}
-	if options.SocketFamilies != nil {
-		sv.families = map[int]bool{}
-		for _, family := range options.SocketFamilies {
-			sv.families[family] = true
-		}
-	}
 	for function, names := range options.AllowFrom {
 		sv.allowFrom[function] = map[int]bool{}
 		for _, name := range names {
 			sv.allowFrom[function][info.SyscallNames[name]] = true
 		}
 	}
-	notify := []int{unix.SYS_EXECVE, unix.SYS_EXECVEAT}
 	if options.TransitionSyscall != "" {
 		sv.transition = info.SyscallNames[options.TransitionSyscall]
-		notify = append(notify, sv.transition)
 	}
 	forkInKernel := true // unless an --allow-from function may fork while serving: the supervisor checks its caller
 	for _, numbers := range sv.allowFrom {
 		forkInKernel = forkInKernel && !numbers[unix.SYS_CLONE]
 	}
-	if forkInKernel {
-		sv.forkFilter = ForkFilterBytes()
+	filters := BuildRuntimeFilters(options.RuntimeSyscalls, options.Sockets, sv.transition, options.LandlockPaths != nil, forkInKernel)
+	for _, number := range filters.Allowlist {
+		sv.allowed[number] = true
 	}
-	cfg.Filter = RuntimeFilterBytes(numbers, options.SocketFamilies, notify, forkInKernel)
+	sv.sockets = filters.Sockets
+	sv.forkFilter = filters.ForkFilter
+	cfg.Filter = filters.Program
 
 	if options.LandlockNet != nil {
 		// Landlock is per thread and inherited by children: restricting this

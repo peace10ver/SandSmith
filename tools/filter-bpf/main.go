@@ -8,7 +8,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"slices"
 
 	"github.com/elastic/go-seccomp-bpf/arch"
 	"sandsmith/internal/profile"
@@ -27,7 +26,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	numbers, families, err := profile.ReadRuntime(data, "x86_64")
+	numbers, sockets, err := profile.ReadRuntime(data, "x86_64")
 	if err != nil {
 		return err
 	}
@@ -39,34 +38,19 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	if paths != nil { // the launcher allows path calls once Landlock confines them
-		for _, name := range recorder.LandlockPathCalls {
-			if number, ok := info.SyscallNames[name]; ok && !slices.Contains(numbers, number) {
-				numbers = append(numbers, number)
-			}
-		}
-		slices.Sort(numbers)
-	}
-	notify := []int{info.SyscallNames["execve"], info.SyscallNames["execveat"]}
+	transitionNumber := -1
 	if *transition != "" {
 		number, ok := info.SyscallNames[*transition]
 		if !ok {
 			return fmt.Errorf("unknown transition syscall %q", *transition)
 		}
-		notify = append(notify, number)
+		transitionNumber = number
 	}
-	var fork []byte // injected into each process that starts serving
-	if !*forkClone {
-		fork = recorder.ForkFilterBytes()
-	}
+	filters := recorder.BuildRuntimeFilters(numbers, sockets, transitionNumber, paths != nil, !*forkClone)
 	return json.NewEncoder(os.Stdout).Encode(struct {
-		Program        []byte         `json:"program"`
-		ForkFilter     []byte         `json:"fork_filter,omitempty"`
-		Allowlist      []int          `json:"allowlist"`
-		SocketFamilies []int          `json:"socket_families"`
-		Notify         []int          `json:"notify"`
-		Syscalls       map[string]int `json:"syscalls"`
-	}{recorder.RuntimeFilterBytes(numbers, families, notify, !*forkClone), fork, numbers, families, notify, info.SyscallNames})
+		recorder.RuntimeFilters
+		Syscalls map[string]int `json:"syscalls"`
+	}{filters, info.SyscallNames})
 }
 
 func main() {

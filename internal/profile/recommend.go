@@ -23,7 +23,7 @@ var neverRecommended = map[string]bool{
 // rare feature: each runtime syscall outside the runtime profile is assigned to
 // the nearest function of the traced executable on its stack.
 func RecommendAllowFrom(trace *recorder.Trace, runtimePolicy []byte) (map[string][]string, []string, error) {
-	ids, families, err := ReadRuntime(runtimePolicy, trace.Arch)
+	ids, sockets, err := ReadRuntime(runtimePolicy, trace.Arch)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -35,8 +35,8 @@ func RecommendAllowFrom(trace *recorder.Trace, runtimePolicy []byte) (map[string
 	for _, id := range ids {
 		allowed[info.SyscallNumbers[id]] = true
 	}
-	if families != nil {
-		delete(allowed, "socket") // conditional: a socket call here may use another family
+	if sockets != nil {
+		delete(allowed, "socket") // conditional: a socket call here may be another kind
 	}
 	lists := map[string]map[string]bool{}
 	reviewSet := map[string]bool{}
