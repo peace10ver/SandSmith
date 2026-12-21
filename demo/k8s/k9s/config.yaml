@@ -1,0 +1,7 @@
+k9s:
+  skipLatestRevCheck: true
+  ui:
+    noIcons: true
+  logger:
+    tail: 60
+    sinceSeconds: -1

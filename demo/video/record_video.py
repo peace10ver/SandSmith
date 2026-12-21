@@ -1,12 +1,10 @@
-"""Record the SandSmith demo video: real bash sessions on pseudo-terminals, shown in Chrome, screen-recorded at 1080p.
+"""Record one part of the demo video: a real bash on a pseudo-terminal, shown by xterm.js in Chrome, screen-recorded at 1080p.
 
-  demo/video/setup.sh                                         # once: xterm.js + Playwright into output/demo-video
-  output/demo-video/venv/bin/python demo/video/record_video.py  # -> output/demo/minihttpd-demo.mp4
+  demo/video/setup.sh                                                      # once: xterm.js + Playwright into output/demo-video
+  output/demo-video/venv/bin/python demo/video/record_video.py {1|2|3} OUT.mp4
 
-Every command in the video is typed into a real bash, one key at a time, and runs for real: the compiler,
-the server, curl, sandsmith record/explain/export/run/diff. The terminals on screen are xterm.js views of
-those pseudo-terminals. demo/video/stage.html only adds the flow diagram, the current step and captions.
-Needs Linux 5.13+ with Landlock, gcc, curl, jq, ffmpeg and Chrome.
+1: upgrade diff, 2: Apache CVE, 3: k9s. Every command is typed into bash and really runs, with output/sandsmith and
+the profiles in demo/profiles. demo/README.md lists what each part needs and how to join them.
 """
 import asyncio
 import base64
@@ -28,46 +26,39 @@ from pathlib import Path
 
 from playwright.async_api import async_playwright
 
-VIDEO = Path(__file__).resolve().parent
-ROOT = VIDEO.parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 DEPS = ROOT / "output" / "demo-video"
-OUT = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "output/demo/minihttpd-demo.mp4"
 CHROME = os.environ.get("CHROME") or shutil.which("google-chrome") or shutil.which("chromium") or ""
-GO = os.environ.get("GO") or shutil.which("go") or str(ROOT / "output" / "_toolchain" / "go" / "bin" / "go")
-FPS, COLS, ROWS = 30, 124, 21
-PACE = 0.75  # every pause and caption hold is scaled by this: about 3 minutes in all
+if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3"):
+    raise SystemExit(__doc__)
+SEG, OUT = sys.argv[1], Path(sys.argv[2])
+FPS = 30
+COLS, ROWS, FONT = (138, 33, 22) if SEG == "3" else (112, 26, 27)
 WORK = Path(tempfile.mkdtemp(prefix="sandsmith-demo-"))
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07|\x1b[=>]|\r")
 PROMPT = re.compile(r"demo:\S*\$ $")
-
-TRAIN = """#!/bin/sh
-# Normal traffic only: the pages users really open.
-for page in / /index.html /about.html /missing.html; do
-  curl -s -o /dev/null -w "%{http_code} $page\\n" "http://127.0.0.1:8080$page"
-done
-"""
-
-
-def prepare():
-    """Work directory the terminals start in: the server's source and pages, sandsmith on PATH."""
-    binary = WORK / "bin" / "sandsmith"
-    binary.parent.mkdir()
-    subprocess.run([GO, "build", "-o", str(binary), "./cmd/sandsmith"], cwd=ROOT, check=True,
-                   env={**os.environ, "CGO_ENABLED": "0"})
-    shutil.copy(VIDEO / "minihttpd.c", WORK)
-    (WORK / "www").mkdir()
-    (WORK / "www" / "index.html").write_text("<h1>Welcome to minihttpd</h1>\n")
-    (WORK / "www" / "about.html").write_text("<p>A tiny file server.</p>\n")
-    (WORK / "train.sh").write_text(TRAIN)
-    (WORK / "train.sh").chmod(0o755)
-    (WORK / "output").mkdir()
+PAGE = """<!doctype html><meta charset=utf-8><style>
+*{box-sizing:border-box} body{margin:0;width:1920px;height:1080px;overflow:hidden;background:#0f172a;color:#e2e8f0;font-family:"Noto Sans CJK TC",sans-serif}
+#top{position:absolute;left:32px;right:32px;top:12px;height:52px;display:flex;align-items:center;gap:18px;font-size:25px;font-weight:700}
+#pill{padding:3px 18px;border-radius:99px;background:#1d4ed8;font-size:21px}
+#w{position:absolute;left:28px;right:28px;top:72px;height:894px;background:#0b1020;border-radius:14px;padding:12px 16px;border:2px solid #334155}
+#cap{position:absolute;left:28px;right:28px;top:978px;height:88px;display:flex;align-items:center;justify-content:center;font-size:31px;font-weight:700;background:#1e293b;border-radius:14px;text-align:center;padding:0 24px}
+#card{position:absolute;inset:0;z-index:9;background:#0f172a;display:flex;flex-direction:column;align-items:center;justify-content:center;opacity:0;transition:opacity .4s;text-align:center;pointer-events:none}
+#card.show{opacity:1} #card h1{font-size:68px;margin:0 0 28px} #card p{font-size:33px;margin:9px;color:#cbd5e1}
+</style><div id=top><span>SandSmith 實機 Demo</span><span id=pill></span></div><div id=w></div><div id=cap></div><div id=card></div>
+<script>
+let T; function init(c,r,f){T=new Terminal({cols:c,rows:r,fontSize:f,fontFamily:'"DejaVu Sans Mono"',theme:{background:'#0b1020',red:'#ff7b72',green:'#4ade80',brightRed:'#ff7b72',brightGreen:'#4ade80'},cursorBlink:false});T.open(document.getElementById('w'))}
+function cap(t){document.getElementById('cap').textContent=t}
+function card(h,ps){let c=document.getElementById('card');c.replaceChildren();let e=document.createElement('h1');e.textContent=h;c.append(e);for(const p of ps){let q=document.createElement('p');q.textContent=p;c.append(q)}c.classList.add('show')}
+function hide(){document.getElementById('card').classList.remove('show')}
+</script>"""
 
 
 class Term:
-    """A real bash on a pseudo-terminal; its output is mirrored into the stage's xterm.js view number n."""
+    """A real bash on a pseudo-terminal; its output is mirrored into the page's xterm.js."""
 
-    def __init__(self, n, page):
-        self.n, self.page, self.text = n, page, ""
+    def __init__(self, page):
+        self.page, self.text = page, ""
         self.fd, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
         env = {"PATH": f"{WORK}/bin:/usr/local/bin:/usr/bin:/bin", "HOME": str(WORK), "TERM": "xterm-256color",
@@ -98,21 +89,19 @@ class Term:
                 data += more
             s = decoder.decode(data)
             self.text += ANSI.sub("", s)
-            await self.page.evaluate("([n, d]) => tw(n, d)", [self.n, s])
+            await self.page.evaluate("(d) => T.write(d)", s)
 
     async def wait_for(self, pattern, start=0, timeout=60):
         rx = re.compile(pattern) if isinstance(pattern, str) else pattern
         deadline = time.monotonic() + timeout
         while not (m := rx.search(self.text, start)):
             if time.monotonic() > deadline:
-                raise TimeoutError(f"terminal {self.n}: no {rx.pattern!r} in:\n{self.text[-2000:]}")
+                raise TimeoutError(f"no {rx.pattern!r} in:\n{self.text[-2000:]}")
             await asyncio.sleep(0.05)
         return m
 
     async def run(self, cmd, wait=True, timeout=60):
         """Type cmd one key at a time and press Enter; wait for the next prompt unless wait is False."""
-        if await self.page.evaluate("(n) => hot(n)", self.n):
-            await asyncio.sleep(0.6)  # let the highlight land before the first key
         start = len(self.text)
         for ch in cmd:
             os.write(self.fd, ch.encode())
@@ -123,18 +112,9 @@ class Term:
             await self.wait_for(PROMPT, start + len(cmd), timeout)
         return start
 
-    async def key(self, k, wait_prompt=False):
-        start = len(self.text)
-        os.write(self.fd, k)
-        if wait_prompt:
-            await self.wait_for(PROMPT, start)
-        await asyncio.sleep(0.3)
-
-    async def ctrl_c(self):
-        await self.key(b"\x03", wait_prompt=True)
-
     async def clear(self):
-        await self.key(b"\x0c")
+        os.write(self.fd, b"\x0c")
+        await asyncio.sleep(0.3)
 
     def close(self):
         self.proc.kill()
@@ -178,270 +158,136 @@ class Recorder:
         self.ff.wait()
 
 
-class Stage:
-    def __init__(self, page):
-        self.p = page
-
-    async def js(self, fn, *args):
-        return await self.p.evaluate(f"(a) => {fn}(...a)", list(args))
-
-    async def wait(self, s):
-        await asyncio.sleep(s * PACE)
-
-    async def say(self, text, hold=0):
-        await self.js("caption", text)
-        await self.wait(hold)
-
-
-async def run(st: Stage, t1: Term, t2: Term):
-    await st.wait(6)  # intro card, put up before recording started
-
-    # ── Scenario 1: no protection ─────────────────────────────────────────────
-    await st.js("card", "情境一：沒有任何防護", ["一台有兩個漏洞的小網頁伺服器，直接上線"], "#f87171")
-    await st.js("scene", {"pill": "情境一：沒有防護", "color": "#f87171", "title": "情境一：沒有防護",
-                          "steps": ["編譯並啟動伺服器", "正常請求：網頁正常", "攻擊①：路徑穿越，讀走 /etc/passwd",
-                                    "攻擊②：除錯後門，執行任意指令"]})
-    await st.js("who", 1, "🖥️ 伺服器的終端機")
-    await st.js("who", 2, "👩‍💻 開發者的終端機")
-    await st.js("layers", [], False)
-    await st.js("hot", 1)  # before the card lifts: the first command is typed in terminal 1
-    await st.wait(3)
-    await st.js("hideCard")
-
-    await st.js("step", 0); await st.js("focus", ["P"]); await st.js("hot", 1)
-    await st.say("示範程式 minihttpd：用 C 寫的小網頁伺服器，故意留了兩個常見漏洞")
-    await t1.run("grep -n 'Bug' minihttpd.c")
-    await st.wait(3)
-    await st.say("編譯後直接啟動，沒有任何防護")
-    await t1.run("gcc -g -O0 -fno-omit-frame-pointer -o minihttpd minihttpd.c")
-    await t1.run("./minihttpd", wait=False)
-    await t1.wait_for("listening")
-    await st.js("server", "off")
-    await st.wait(1.5)
-
-    await st.js("step", 1); await st.js("focus", ["Dev", "P"]); await st.js("flow", ["eDev"], "info"); await st.js("hot", 2)
-    await st.say("開發者送出正常請求：網頁正常回應")
-    await t2.run("curl -s http://127.0.0.1:8080/index.html")
-    await st.wait(2)
-
-    await st.js("step", 2); await st.js("who", 2, "🕵️ 攻擊者的終端機")
-    await st.js("focus", ["A", "P"]); await st.js("flow", ["eAtk"], "bad")
-    await st.say("攻擊①：網址裡塞 ../ 跳出網站目錄，去讀系統的帳號檔")
-    await t2.run("curl -s --path-as-is http://127.0.0.1:8080/../../../../../../etc/passwd | head -5")
-    await st.say("讀到了：/etc/passwd 外洩", 3)
-
-    await st.js("step", 3)
-    await st.say("攻擊②：開發時忘了刪的除錯網址，能讓伺服器執行任何指令")
-    await t2.run("curl -s 'http://127.0.0.1:8080/debug?cmd=id;uname+-a'")
-    await st.say("指令真的執行了：攻擊者等於拿到這台機器的 shell", 4)
-    await t1.ctrl_c()
-    await st.js("server", None)
-    await st.js("step", 4)
-
-    # ── Record, explain, export ───────────────────────────────────────────────
-    await st.js("card", "導入 SandSmith", ["不改一行程式碼：錄一次正常工作，自動產生規則"], "#4ade80")
-    await st.js("scene", {"pill": "導入 SandSmith", "color": "#4ade80", "title": "導入 SandSmith：錄製 → 歸因 → 匯出",
-                          "steps": ["① record：在錄製下啟動伺服器", "另一個終端機跑正常測試", "停止錄製",
-                                    "② explain：每個 syscall 對應到原始碼", "③ export：產生兩層規則"]})
-    await st.js("who", 1, "👩‍💻 開發者：錄製")
-    await st.js("who", 2, "👩‍💻 開發者：跑正常測試")
-    await t1.clear(); await t2.clear()
-    await st.js("hot", 1)  # before the card lifts: the first command is typed in terminal 1
-    await st.wait(3)
-    await st.js("hideCard")
-
-    await st.js("step", 0); await st.js("focus", ["R", "P"]); await st.js("flow", ["eRec"], "info"); await st.js("hot", 1)
-    await st.say("① 改用 sandsmith record 啟動伺服器：程式發出的每個 syscall 都會被記下來")
-    await t1.run("sandsmith record --transition-syscall accept4 --explained-output output/v1.json -- ./minihttpd", wait=False)
-    await t1.wait_for("listening")
-    await st.say("--transition-syscall accept4：伺服器第一次等待連線，就算進入「服務階段」", 4)
-
-    await st.js("step", 1); await st.js("focus", ["Dev", "P", "R"]); await st.js("flow", ["eDev", "eRec"], "info"); await st.js("hot", 2)
-    await st.say("另一個終端機跑平常的測試：只有正常使用，沒有攻擊")
-    await t2.run("./train.sh")
-    await st.wait(2)
-
-    await st.js("step", 2); await st.js("hot", 1); await st.js("flow", [])
-    await st.say("測試跑完，按 Ctrl-C 停止錄製")
-    await st.wait(1)
-    await t1.ctrl_c()
-    total = (await t1.wait_for(r"Recorded (\d+) syscalls")).group(1)
-    await st.say(f"整個過程用到 {total} 種 syscall，都記在 trace 裡", 3)
-
-    await st.js("step", 3); await st.js("focus", ["E"]); await st.js("flow", ["eRE"], "info")
-    await st.say("② sandsmith explain：把每個 syscall 對應回原始碼的哪一行")
-    await t1.clear()
-    await t1.run("sandsmith explain")
-    await t1.run("sed -n '7,9p;/## runtime/,$p' output/explain_report.md | sed \"s|$PWD/||g; s|<br>|, |g\"")
-    every, _, serving = (await t1.wait_for(r"\| (\d+) \| (\d+) \| (\d+) \| [\d.]+% \|")).groups()
-    await st.say(f"全部 {every} 種 syscall，服務階段只用了 {serving} 種：例如 openat 來自 serve_file()，看得懂程式為什麼需要它", 5)
-
-    await st.js("step", 4); await st.js("focus", ["X"]); await st.js("flow", ["eEX"], "info")
-    await st.say("③ sandsmith export：依階段產生兩層規則")
-    await t1.clear()
-    await t1.run("sandsmith export --input output/v1.json --runtime-output output/runtime.json")
-    await st.js("layers", ["L1"], False)
-    await t1.run("jq '[.syscalls[] | select(.action==\"SCMP_ACT_ALLOW\") | .names[]] | length' "
-                 "output/seccomp_profile.json output/runtime.json")
-    outer, inner = re.findall(r"^(\d+)$", t1.text[-200:], re.M)[-2:]
-    await st.say(f"容器層：{outer} 個 syscall，從啟動起就生效，是標準的 Docker / Kubernetes seccomp 檔", 4)
-    await st.js("layers", ["L1", "L2"], True)
-    await t1.run("jq -c '[.syscalls[] | select(.action==\"SCMP_ACT_ALLOW\") | .names[]] | sort' output/runtime.json")
-    await st.say(f"runtime 層：開始服務後只剩 {inner} 個（錄到的加上一組無害的基本呼叫）：沒有 execve，也不准 fork", 5)
-    await st.js("step", 5)
-
-    # ── Scenario 2: the same attacks under SandSmith ──────────────────────────
-    await st.js("card", "情境二：在 SandSmith 保護下執行", ["同一個伺服器、同樣的漏洞、同樣的攻擊"], "#4ade80")
-    await st.js("scene", {"pill": "情境二：SandSmith 保護", "color": "#4ade80", "title": "情境二：SandSmith 保護",
-                          "steps": ["④ sandsmith run：啟動時寬鬆、服務後收緊", "正常請求：照常回應",
-                                    "攻擊①：讀檔被 Landlock 擋下", "攻擊②：fork 被 kernel 拒絕",
-                                    "模擬入侵後的 17 種動作：全部擋下"]})
-    await st.js("who", 1, "🖥️ 伺服器的終端機")
-    await st.js("who", 2, "👩‍💻 開發者的終端機")
-    await t1.clear(); await t2.clear()
-    await st.js("hot", 1)  # before the card lifts: the first command is typed in terminal 1
-    await st.wait(3)
-    await st.js("hideCard")
-
-    await st.js("step", 0); await st.js("focus", ["U", "P"]); await st.js("flow", ["eXU", "eUP"], "good"); await st.js("hot", 1)
-    await st.js("layers", ["L1"], False)
-    await st.say("程式完全沒改，只是改用 sandsmith run 啟動（另開測試用的攻擊注入，稍後模擬更嚴重的入侵）")
-    await t1.run("export SANDSMITH_TEST_ATTACKS=1 SANDSMITH_COLOR=1")
-    await t1.run("sandsmith run --runtime-profile output/runtime.json --transition-syscall accept4 -- ./minihttpd",
-                 wait=False)
-    await t1.wait_for("listening")
-    await st.js("server", "on", "SandSmith 保護中")
-    await st.js("layers", ["L1", "L2"], True)
-    await st.say("伺服器一開始等待連線，runtime 層和 Landlock 就套上去了", 3)
-
-    await st.js("step", 1); await st.js("focus", ["Dev", "P"]); await st.js("flow", ["eDev"], "info"); await st.js("hot", 2)
-    await st.say("正常請求：照常回應，功能沒有被誤擋")
-    await t2.run("curl -s http://127.0.0.1:8080/index.html")
-    await st.wait(2)
-
-    await st.js("step", 2); await st.js("who", 2, "🕵️ 攻擊者的終端機")
-    await st.js("focus", ["A", "P"]); await st.js("flow", ["eAtk"], "bad")
-    await st.say("同樣的攻擊①：路徑穿越讀 /etc/passwd")
-    await t2.run("curl -s --path-as-is http://127.0.0.1:8080/../../../../../../etc/passwd | head -5")
-    await st.js("blocked", True)
-    await st.say("403：Landlock 只准讀錄製時用過的網站目錄，/etc/passwd 打不開", 4)
-
-    await st.js("step", 3); await st.js("blocked", False)
-    await st.say("同樣的攻擊②：除錯後門執行指令")
-    await t2.run("curl -s 'http://127.0.0.1:8080/debug?cmd=id;uname+-a'")
-    await st.js("blocked", True)
-    await st.say("500：執行指令要先 fork 出新程序，服務階段的 fork 被 kernel 直接拒絕", 5)
-
-    await st.js("step", 4); await st.js("blocked", False)
-    await st.js("who", 2, "🧪 測試注入：假設攻擊者已控制程式")
-    await st.say("更糟的情況：攻擊者已經能在伺服器裡執行任意程式碼")
-    await t2.run("kill -USR2 $(pgrep -x sandsmith)")
-    await t1.wait_for("ATTACK done")
-    await st.js("hot", 1); await st.js("blocked", True)
-    await st.say("服務中的執行緒依序嘗試 17 種入侵動作：開 shell、開後門連線、改記憶體權限……全部被擋（綠色）", 6)
-    await st.js("hot", 2); await st.js("blocked", False); await st.js("flow", ["eDev"], "info")
-    await st.js("who", 2, "👩‍💻 開發者的終端機")
-    await st.say("而服務本身完全不受影響")
-    await t2.run("curl -s http://127.0.0.1:8080/about.html")
-    await st.wait(2.5)
-    await st.js("hot", 1)
-    await t1.ctrl_c()
-    await st.js("server", None)
-    await st.js("step", 5)
-
-    # ── Upgrade review: diff ──────────────────────────────────────────────────
-    await st.js("card", "升級把關：新版多要了權限嗎？", ["每次升級都錄一次，在 PR 上比較 syscall"], "#fbbf24")
-    await st.js("scene", {"pill": "升級把關", "color": "#fbbf24", "title": "升級把關：sandsmith diff",
-                          "steps": ["新版 v2：多了「使用統計」功能", "錄製 v2，跑同一套測試",
-                                    "⑤ diff：新增的 syscall 連同原始碼行號"]})
-    await st.js("who", 1, "👩‍💻 開發者：v2")
-    await st.js("who", 2, "👩‍💻 開發者：跑正常測試")
-    await st.js("layers", [], False)
-    await t1.clear(); await t2.clear()
-    await st.js("hot", 1)  # before the card lifts: the first command is typed in terminal 1
-    await st.wait(3)
-    await st.js("hideCard")
-
-    await st.js("step", 0); await st.js("focus", ["P"]); await st.js("hot", 1)
-    await st.say("新版 v2 加了一個功能：每個請求都用 UDP 回報使用統計")
-    await t1.run("grep -n -A5 'void report_usage' minihttpd.c")
-    await st.wait(2.5)
-    await t1.run("gcc -DV2 -g -O0 -fno-omit-frame-pointer -o minihttpd-v2 minihttpd.c")
-
-    await st.js("step", 1); await st.js("focus", ["R", "P", "Dev"]); await st.js("flow", ["eRec", "eDev"], "info")
-    await st.say("用同樣的方式錄製 v2，跑同一套測試")
-    await t1.clear()
-    await t1.run("sandsmith record --transition-syscall accept4 --explained-output output/v2.json -- ./minihttpd-v2",
-                 wait=False)
-    await t1.wait_for("listening")
-    await st.js("hot", 2)
-    await t2.run("./train.sh")
-    await st.js("hot", 1)
-    await t1.ctrl_c()
-    await t1.wait_for(r"Recorded \d+ syscalls")
-
-    await st.js("step", 2); await st.js("focus", ["D"]); await st.js("flow", ["eRD"], "warn")
-    await st.say("⑤ sandsmith diff：比較兩版在服務階段用到的 syscall")
-    await t1.clear()
-    await t1.run("sandsmith diff --base output/v1.json --head output/v2.json --phase runtime | sed \"s|$PWD/||g; s|<br>|, |g\"")
-    sock = (await t1.wait_for(r"`socket` \| report_usage \(minihttpd\.c:(\d+)\)")).group(1)
-    send = (await t1.wait_for(r"`sendto` \| report_usage \(minihttpd\.c:(\d+)\)")).group(1)
-    await st.say(f"多了 socket 和 sendto，直接指出是 report_usage() 第 {sock}、{send} 行：審 PR 的人一眼看得到", 5)
-    await st.say("包成 GitHub Action：多了 syscall 的 PR 檢查會失敗，reviewer 貼標籤核准才放行", 5)
-    await st.js("step", 3)
-
-    await st.js("card", "總結", ["錄一次正常工作 → 自動產生兩層規則，開始服務後收緊",
-                               "同樣的攻擊：沒防護全部成功，SandSmith 下全部擋下、服務照常",
-                               "升級時 diff 新增的 syscall，指出原始碼行號"], "#60a5fa")
-    await st.wait(8)
-
-
 async def main():
-    if not CHROME:
-        raise SystemExit("Chrome not found: set CHROME=/path/to/chrome")
-    xterm = DEPS / "node_modules" / "@xterm" / "xterm"
-    if not xterm.exists():
-        raise SystemExit("xterm.js missing: run demo/video/setup.sh first")
-    OUT.parent.mkdir(parents=True, exist_ok=True)
-    prepare()
+    (WORK / "bin").mkdir(); (WORK / "output").mkdir(); (WORK / "demo").mkdir()
+    shutil.copy(ROOT / "output/sandsmith", WORK / "bin")
+    (WORK / "repo").symlink_to(ROOT)
+    d = WORK / "demo"
+    hidden = "cd ~/demo"
+    if SEG == "1":
+        shutil.copy(ROOT / "targets/watchdog/watchdog.c", d / "base.c")
+        subprocess.run(["patch", "-s", "-o", d / "head.c", d / "base.c", ROOT / "demo/upgrade/udp-heartbeat.patch"], check=True)
+    if SEG == "2":
+        hidden = "cd ~/repo"
+    if SEG == "3":
+        (WORK / "bin/kubectl").symlink_to(ROOT / "output/_toolchain/k8s/kubectl")
+        hidden = "cd ~/repo && export KUBECONFIG=~/repo/output/_toolchain/k8s/kubeconfig"
     async with async_playwright() as p:
         browser = await p.chromium.launch(executable_path=CHROME, args=["--no-sandbox"])
         page = await browser.new_page(viewport={"width": 1920, "height": 1080})
-        await page.set_content((VIDEO / "stage.html").read_text(encoding="utf-8"))
-        await page.add_style_tag(path=str(xterm / "css" / "xterm.css"))
-        await page.add_script_tag(path=str(xterm / "lib" / "xterm.js"))
-        await page.evaluate("document.fonts.ready")
-        await page.evaluate(f"initTerms({COLS}, {ROWS})")
-        await page.evaluate("card('SandSmith 實機 Demo', ['錄一次正常工作，自動產生最小權限的 syscall 規則', "
-                            "'以下是實際操作的螢幕錄影：每個指令都在真的 bash 裡輸入、真的執行', "
-                            "'左邊兩個是真的終端機；右邊的流程圖標出現在進行到哪一步'], '#60a5fa')")
-        t1, t2 = Term(1, page), Term(2, page)
-        await t1.wait_for(PROMPT); await t2.wait_for(PROMPT)
-        await page.wait_for_timeout(700)
+        await page.set_content(PAGE)
+        x = DEPS / "node_modules/@xterm/xterm"
+        await page.add_style_tag(path=str(x / "css/xterm.css")); await page.add_script_tag(path=str(x / "lib/xterm.js"))
+        await page.evaluate(f"init({COLS},{ROWS},{FONT})")
+        t = Term(page)
+        await t.wait_for(PROMPT)
+        await t.run(hidden + " && clear")
+        js = lambda f, *a: page.evaluate(f"(a)=>{f}(...a)", list(a))
+        await page.evaluate("(s)=>{document.getElementById('pill').textContent=s}", {"1": "1 · PR 檢查", "2": "2 · 真實 CVE", "3": "3 · Kubernetes"}[SEG])
+        intro = {"1": ("1. 升級把關", ["新版程式多要了哪些系統呼叫？", "SandSmith 比較兩個版本，指出是哪個函式、哪一行"]),
+                 "2": ("2. 真實 CVE：Apache 2.4.49", ["CVE-2021-41773 路徑穿越", "同一個漏洞、同一個攻擊，比較 Docker 預設和 SandSmith"]),
+                 "3": ("3. Kubernetes + k9s", ["兩個一樣的 nginx pod：一個由 SandSmith 保護，一個沒有", "模擬攻擊者已經控制 nginx，在裡面嘗試各種動作"])}[SEG]
+        await js("card", *intro); await page.wait_for_timeout(700)
         rec = Recorder(OUT)
         cdp = await page.context.new_cdp_session(page)
 
         async def on_frame(f):
             rec.frame(base64.b64decode(f["data"]))
-            try:
-                await cdp.send("Page.screencastFrameAck", {"sessionId": f["sessionId"]})
-            except Exception:
-                pass  # recording already stopped
-
+            try: await cdp.send("Page.screencastFrameAck", {"sessionId": f["sessionId"]})
+            except Exception: pass
         cdp.on("Page.screencastFrame", lambda f: asyncio.ensure_future(on_frame(f)))
-        await cdp.send("Page.startScreencast", {"format": "jpeg", "quality": 90, "maxWidth": 1920, "maxHeight": 1080})
+        await cdp.send("Page.startScreencast", {"format": "jpeg", "quality": 92, "maxWidth": 1920, "maxHeight": 1080})
+
+        async def say(text, hold=0):
+            await js("cap", text); await asyncio.sleep(hold)
         try:
-            await run(Stage(page), t1, t2)
+            await asyncio.sleep(4.5); await js("hide")
+            await {"1": upgrade, "2": cve, "3": kubernetes}[SEG](t, say, js)
         finally:
-            await cdp.send("Page.stopScreencast")
-            rec.close()
-            t1.close(); t2.close()
-            await browser.close()
+            await cdp.send("Page.stopScreencast"); rec.close(); t.close(); await browser.close()
 
 
-if __name__ == "__main__":
-    try:
-        asyncio.run(main())
-    finally:
-        shutil.rmtree(WORK, ignore_errors=True)
-    print(OUT)
+async def upgrade(t, say, js):
+    await say("工程師幫 watchdog 加了新功能：用 UDP 回報心跳", 1)
+    await t.run("diff --color=always -U1 base.c head.c | tail -n +11")
+    await asyncio.sleep(6)
+    await t.clear()
+    build = "gcc -g -O0 -fno-omit-frame-pointer -o watchdog watchdog.c"
+    record = "sandsmith record --transition-func enter_runtime_phase --explained-output {}.json -- ./watchdog"
+    await say("先錄舊版：sandsmith record 記下程式用到的每個 syscall")
+    await t.run(f"cp base.c watchdog.c && {build}"); await t.run(record.format("base"))
+    await asyncio.sleep(1.5)
+    await say("再用同樣的方式錄新版")
+    await t.run(f"cp head.c watchdog.c && {build}"); await t.run(record.format("head"))
+    old, new = map(int, re.findall(r"Recorded (\d+) syscalls", t.text))
+    assert new == old + 2, (old, new)
+    await say(f"舊版用到 {old} 種 syscall，新版 {new} 種", 3.5)
+    await t.clear()
+    await say("sandsmith diff：比較兩個版本")
+    await t.run('sandsmith diff --base base.json --head head.json | sed "s|$PWD/||g; s|<br>|, |g"')
+    await t.wait_for(r"`socket` \| report_heartbeat \(watchdog\.c:31\)")
+    await say("多了 socket 和 sendto，來源是 report_heartbeat()，第 31 和 37 行", 6)
+    await say("放進 GitHub Actions：PR 多了 syscall，檢查就會失敗，要有人核准才放行", 5)
+
+
+async def cve(t, say, js):
+    await say("同一個有漏洞的 Apache 啟動兩次：一個用 Docker 預設規則，一個用 SandSmith", 0.5)
+    await t.run("cat demo/cve/start.sh"); await asyncio.sleep(6)
+    await t.run("demo/cve/start.sh"); await asyncio.sleep(3)
+    await t.clear()
+    ok = "curl -s -o /dev/null -w '%{http_code}\\n' http://127.0.0.1:"
+    await say("正常網頁：兩邊都回 200")
+    for port in (18091, 18092):
+        s = await t.run(f"{ok}{port}/index.html"); await t.wait_for(r"\n200\s", s)
+    await asyncio.sleep(2)
+    path = "/icons/.%2e/.%2e/.%2e/.%2e/etc/passwd"
+    await say("攻擊 Docker 預設的那台：用 .%2e/ 跳出網站目錄，讀 /etc/passwd")
+    s = await t.run(f"curl -s --path-as-is http://127.0.0.1:18091{path} | head -4"); await t.wait_for("root:x:0:0", s)
+    await say("打穿了：容器裡的帳號檔被讀走", 4)
+    await say("同樣的攻擊，換成 SandSmith 保護的那台")
+    s = await t.run(f"curl -s --path-as-is http://127.0.0.1:18092{path} | head -4"); await t.wait_for("403 Forbidden", s)
+    await say("403：Landlock 只准讀錄製時用過的目錄，kernel 拒絕開這個檔", 5)
+    s = await t.run(f"{ok}18092/index.html"); await t.wait_for(r"\n200\s", s)
+    await say("攻擊之後，網站仍然正常服務", 3)
+    await t.clear()
+    await t.run("docker rm -f ss-apache-default ss-apache-sandsmith; clear")
+    await say("再把 SPO 和 Kubescape 的規則一起放進來，用五種方法跑同樣的兩個攻擊")
+    s = await t.run("python3 -u bench/cve.py --target apache-cve --output ~/c | grep --line-buffered 2.4.49 | cut -c-99", timeout=120)
+    await t.wait_for(r"path_traversal_read \| SandSmith \| blocked", s)
+    await say("path_traversal_read：只有 SandSmith 擋下。seccomp 看不到檔案路徑，所以其他方法都放行", 7)
+    await say("cgi_rce：SPO、Kubescape 和 SandSmith 都擋得住", 4)
+
+
+async def kubernetes(t, say, js):
+    async def key(k, pause):
+        os.write(t.fd, k.encode()); await asyncio.sleep(pause)
+
+    async def pick(name):
+        await key("\x1b", .6); await key("/", .4)
+        for ch in name: await key(ch, .06)
+        await key("\r", 1.8)
+    await say("三個 pod：受保護的 nginx、沒保護的 nginx，以及每 3 秒送請求的 client", 0.5)
+    await t.run("kubectl -n sandsmith-demo get pods"); await asyncio.sleep(3)
+    await say("用 k9s 打開")
+    await t.run("demo/k8s/k9s.sh", wait=False); await asyncio.sleep(5)
+    await say("先看沒保護的 nginx：按 Shift-Z 觸發攻擊模擬")
+    await pick("nginx-unprotected"); await key("Z", 3); await key("l", 2)
+    await say("紅色＝攻擊成功：能開新連線、取得可執行記憶體、讀 /etc/passwd", 8)
+    await say("換成 SandSmith 保護的 nginx，觸發同樣的攻擊")
+    await key("\x1b", 1.5)
+    await pick("nginx-sandsmith"); await key("Z", 3); await key("l", 2)
+    await say("綠色＝被 kernel 拒絕：17 種攻擊動作全部擋下", 8)
+    await say("write_existing_socket 是對照：在原本的連線上寫資料是正常行為，不會被擋", 5)
+    await say("看 client：攻擊前後，兩個網站都一直回 HTTP 200")
+    await key("\x1b", 1.5)
+    await pick("client"); await key("l", 7)
+    await key("\x1b", 1); await key("\x03", 1.5)
+    await js("card", "總結", ["1. 升級多了哪些 syscall，直接指到原始碼行號", "2. 真實 CVE 的檔案外洩，Landlock 擋下",
+                              "3. Kubernetes 裡 17 種入侵動作全部擋下，服務照常"])
+    await asyncio.sleep(7)
+
+try:
+    asyncio.run(main())
+finally:
+    shutil.rmtree(WORK, ignore_errors=True)
+print(OUT)

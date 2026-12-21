@@ -1,10 +1,5 @@
-# Compiled target and probe binaries
+# Compiled binaries
 targets/watchdog/watchdog
-probes/probe_execve
-probes/probe_ptrace
-probes/probe_network
-probes/probe_unix_socket
-probes/probe_mount
 *.o
 *.out
 
@@ -32,6 +27,8 @@ docs/product-status.md
 docs/todo.md
 docs/PPC Final Project.txt
 docs/ppt-brief.md
+docs/demo-guide.md
 
 # Editor settings
 .vscode/
+docs/selfnote.md

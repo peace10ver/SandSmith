@@ -25,7 +25,7 @@ void write_heartbeat(int count) {
 }
 
 /*
- * Phase-transition marker for SandSmith's eBPF uprobe.
+ * Phase-transition marker for sandsmith record --transition-func.
  * Marked noinline with a compiler barrier so the symbol is always preserved
  * and operations cannot be reordered across the init -> runtime boundary.
  */

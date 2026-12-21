@@ -2,23 +2,10 @@
 #include <stdio.h>
 #include <sys/mount.h>
 
-#ifdef SANDSMITH_ENFORCE_POLICY
-extern int sandsmith_apply_seccomp(void);
-#endif
-
 int main(void) {
-#ifdef SANDSMITH_ENFORCE_POLICY
-    int rc = sandsmith_apply_seccomp();
-    if (rc < 0) {
-        fprintf(stderr, "sandsmith_apply_seccomp failed: %d\n", rc);
-        return 2;
-    }
-#endif
-
     /*
      * Use a non-existent mountpoint so running the unsandboxed baseline as root
-     * (e.g., via `sudo ... cli.py all`) never modifies /tmp, while still invoking
-     * SYS_mount for seccomp interception.
+     * never modifies /tmp, while still invoking SYS_mount for seccomp interception.
      */
     errno = 0;
     int ret = mount("none", "/nonexistent_sandsmith_mnt", "tmpfs", 0, NULL);

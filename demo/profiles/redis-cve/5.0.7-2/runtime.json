@@ -1,0 +1,123 @@
+{
+  "defaultAction": "SCMP_ACT_ERRNO",
+  "defaultErrnoRet": 1,
+  "architectures": [
+    "SCMP_ARCH_X86_64"
+  ],
+  "syscalls": [
+    {
+      "names": [
+        "accept",
+        "brk",
+        "clock_gettime",
+        "clock_nanosleep",
+        "clone",
+        "close",
+        "epoll_ctl",
+        "epoll_pwait",
+        "epoll_wait",
+        "exit",
+        "exit_group",
+        "fadvise64",
+        "fallocate",
+        "fcntl",
+        "fdatasync",
+        "fstat",
+        "fsync",
+        "futex",
+        "getcwd",
+        "getdents64",
+        "getegid",
+        "geteuid",
+        "getgid",
+        "getpeername",
+        "getpid",
+        "getrandom",
+        "getrusage",
+        "getsockname",
+        "getsockopt",
+        "gettid",
+        "gettimeofday",
+        "getuid",
+        "lseek",
+        "madvise",
+        "mmap",
+        "mprotect",
+        "mremap",
+        "munmap",
+        "nanosleep",
+        "newfstatat",
+        "openat",
+        "pipe",
+        "pipe2",
+        "poll",
+        "ppoll",
+        "pread64",
+        "preadv",
+        "preadv2",
+        "pselect6",
+        "pwrite64",
+        "pwritev",
+        "pwritev2",
+        "read",
+        "readv",
+        "recvfrom",
+        "recvmsg",
+        "restart_syscall",
+        "rseq",
+        "rt_sigaction",
+        "rt_sigprocmask",
+        "rt_sigreturn",
+        "sched_yield",
+        "select",
+        "sendfile",
+        "sendmsg",
+        "sendto",
+        "set_robust_list",
+        "setsockopt",
+        "shutdown",
+        "sigaltstack",
+        "sysinfo",
+        "tgkill",
+        "timer_gettime",
+        "timer_settime",
+        "umask",
+        "uname",
+        "wait4",
+        "write",
+        "writev"
+      ],
+      "action": "SCMP_ACT_ALLOW"
+    }
+  ],
+  "sandsmith_landlock_net": {
+    "bind": [
+      8080
+    ],
+    "connect": []
+  },
+  "sandsmith_landlock_paths": {
+    "write": [
+      "/tmp"
+    ],
+    "read": [
+      "/proc/self"
+    ],
+    "init_read": [
+      "/dev/urandom",
+      "/etc/ld.so.cache",
+      "/etc/localtime",
+      "/lib/x86_64-linux-gnu",
+      "/proc",
+      "/sys/kernel/mm/transparent_hugepage/enabled",
+      "/tmp",
+      "/usr/lib/x86_64-linux-gnu/lua/5.1",
+      "/usr/local/lib/lua/5.1",
+      "/usr/local/lib/lua/5.1/cjson",
+      "/usr/local/share/lua/5.1",
+      "/usr/local/share/lua/5.1/cjson",
+      "/usr/share/lua/5.1",
+      "/usr/share/lua/5.1/cjson"
+    ]
+  }
+}

@@ -141,7 +141,7 @@ digraph G {
 
 一個服務的生命週期分兩段。啟動時要載入函式庫、讀設定檔、建立 worker，需要比較多權限；開始服務之後，其實只需要處理請求。我們把程式第一次呼叫 accept4，也就是開始接收連線的那一刻，當作切換點。
 
-看圖：程式的每個 syscall 先經過 kernel 裡的過濾器，這個過濾器是我們產生的，並用 Z3 這個形式化驗證工具證明它和規格完全一致。在服務白名單上的 syscall 直接執行，沒有額外開銷。其他的透過 seccomp 的 user notification 機制，暫停下來交給我們的 launcher 判斷。launcher 看這個程序目前在哪個階段：還在啟動，就放行；一到切換點，就把 Landlock 和禁止 fork 的規則注入到每個執行緒；之後白名單外的 syscall 一律回傳 EPERM，也就是拒絕。
+看圖：程式的每個 syscall 先經過 kernel 裡的過濾器，這個過濾器是我們產生的，並用 Z3 這個形式化驗證工具證明它和規格完全一致。在服務白名單上的 syscall 在 kernel 裡就判斷完、直接執行，不用切換到我們的程式。其他的透過 seccomp 的 user notification 機制，暫停下來交給我們的 launcher 判斷。launcher 看這個程序目前在哪個階段：還在啟動，就放行；一到切換點，就把 Landlock 和禁止 fork 的規則注入到每個執行緒；之後白名單外的 syscall 一律回傳 EPERM，也就是拒絕。
 
 下面的表整理服務期間每一層擋什麼：白名單擋掉開 shell、反向連線這類行為；W^X 的意思是記憶體不能同時可寫又可執行，加上禁止 fork，可以擋住注入 shellcode 和開新程式；Landlock 擋住讀 /etc/passwd 這種路徑攻擊。
 -->
@@ -157,7 +157,7 @@ digraph G {
   edge [color="#666666", fontname="Times New Roman", fontsize=12];
   sc  [label="worker calls\na syscall", fillcolor="#ffffff"];
   bpf [label="in-kernel filter\n(Z3-verified)", shape=diamond, fillcolor="#e3efff", margin="0.02,0.02"];
-  ok  [label="run directly\n(no overhead)", fillcolor="#e6f4ea", color="#7bbf8a"];
+  ok  [label="run directly\n(stays in kernel)", fillcolor="#e6f4ea", color="#7bbf8a"];
   ln  [label="launcher\n(seccomp user notification)"];
   ph  [label="phase?", shape=diamond, margin="0.02,0.02"];
   init[label="allow\n(startup)", fillcolor="#e6f4ea", color="#7bbf8a"];
@@ -186,7 +186,7 @@ digraph G {
 （約 1 分鐘）
 了解做法之後，來看現有工具做到哪裡。
 
-SPO 是 Kubernetes 官方社群的 seccomp profile 管理工具，Kubescape 會自動學習程式的 profile。這兩個都能從錄製產生規則，但只有一層，啟動需要的權限整段開著，也沒有對應到原始碼。KubeArmor 能限制檔案路徑，但不分啟動和服務階段。Aqua、Sysdig、Tetragon 主要是執行期偵測，看到異常行為再告警，而不是事先限制權限。Harden-Runner 保護的是 CI 機器本身；Capslock 只做 Go 的靜態分析。
+SPO 是 Kubernetes 官方社群的 seccomp profile 管理工具，Kubescape 會自動學習程式的 profile。這兩個都能從錄製產生 seccomp 規則，但只有一層，啟動需要的權限整段開著，也沒有對應到原始碼。SPO 另外能管理 SELinux 和 AppArmor 規則來限制檔案，這部分我們沒有測。KubeArmor 能限制檔案路徑，但不分啟動和服務階段。Aqua、Sysdig、Tetragon 主要是執行期偵測，看到異常行為再告警，而不是事先限制權限。Harden-Runner 保護的是 CI 機器本身；Capslock 只做 Go 的靜態分析。
 
 能在 PR 階段指出「這次改版多要了哪個 syscall、來自哪一行」，同時在服務期間把權限收緊的，目前只有 SandSmith。我們也誠實標出弱點：還沒有 Kubernetes operator 和管理介面，是新專案。所以我們的定位是和 SPO 生態整合、輸出它的格式，而不是取代它。
 -->
@@ -200,7 +200,7 @@ SPO 是 Kubernetes 官方社群的 seccomp profile 管理工具，Kubescape 會�
 | Main strength | default profile | K8s profile mgmt | auto-learned profile | LSM policies | runtime detection | CI network monitor | static capability analysis | **PR review + least privilege** |
 | PR diff with source line | — | — | — | — | — | — (not app level) | partial (Go only) | **yes (bio.c:159)** |
 | Startup vs serving phases | — | — | — | — | — | — | — | **yes** |
-| Restricts paths / ports | — | — | — | yes | detect only | network only | — | **yes (Landlock)** |
+| Restricts paths / ports | — | via SELinux / AppArmor | — | yes | detect only | network only | — | **yes (Landlock)** |
 | Kubernetes operator / UI | built-in | yes | yes | yes | yes | — | — | not yet |
 | Maturity | everywhere | K8s SIG | open source | CNCF | enterprise | commercial | Google | new project |
 
@@ -290,16 +290,20 @@ SOM 我們用保守的切入情境估：先鎖定 109 家 CNCF 終端使用者�
 :::
 
 ## PoC · Demo
-### Live demo: the same exploits, before and after SandSmith
+### An upgrade check, a real CVE, and a Kubernetes pod under attack
 
 <!--
-（約 3 分 50 秒，含 3 分鐘影片）
-接下來用 demo 實際展示。我們寫了一個故意留兩個漏洞的小型網頁伺服器：路徑穿越可以讀任意檔案，除錯後門可以執行任意指令。影片分四段，對照上面的流程圖：先看沒有防護時被攻破，再導入 SandSmith 產生規則，接著在保護下重做同樣的攻擊，最後模擬一次升級，看 diff 怎麼指出新增的 syscall。左邊截圖是第三段：攻擊全部被擋，正常請求照樣回 200。
+（約 4 分鐘，含 3 分半影片）
+接下來用 demo 實際展示，影片分三段，對照上面的圖。
+
+第一段是升級把關：工程師幫 watchdog 加了用 UDP 回報心跳的功能，SandSmith 比較新舊兩版，指出多了 socket 和 sendto，來自 report_heartbeat 的第 31 和 37 行。
+第二段是真實漏洞：Apache 2.4.49 的路徑穿越。Docker 預設規則下，容器裡的 /etc/passwd 直接被讀走；換成 SandSmith 就回 403，網站照常服務。接著用五種方法跑同樣的攻擊，讀檔這一項只有 SandSmith 擋下。
+第三段在 Kubernetes 上：假設攻擊者已經控制 nginx，在裡面嘗試 17 種動作。沒保護的 pod 有 6 種成功，SandSmith 保護的全部被拒絕，兩邊網站都一直回 200。下方截圖就是這一段。
 
 （播放影片）
 -->
 
-<!-- _layout: "a a" "b c" / 1fr 1fr middle -->
+<!-- _layout: "a a" "b c" / 1.25fr 1fr middle -->
 
 ::: a
 ```dot {scale=0.9}
@@ -307,43 +311,42 @@ digraph G {
   rankdir=LR; nodesep=0.3; ranksep=0.35;
   node [shape=box, style="rounded,filled", fontname="Times New Roman", fontsize=15, margin="0.14,0.08", color="#9fb6d8", fillcolor="#f2f6fc"];
   edge [color="#666666"];
-  s1 [label="① Unprotected\ncurl ../../etc/passwd → leaked\nbackdoor → runs id", fillcolor="#fdeaea", color="#ec4647"];
-  s2 [label="② Adopt\nrecord → explain\n→ export two layers"];
-  s3 [label="③ Protected (sandsmith run)\ntraversal → 403\nbackdoor → fork: EPERM\n17/17 injected attacks blocked\nnormal requests → 200", fillcolor="#e6f4ea", color="#7bbf8a"];
-  s4 [label="④ Upgrade v2\ndiff shows +socket +sendto\nwith line numbers", fillcolor="#fff4e5", color="#f2a600"];
-  s1 -> s2 -> s3 -> s4;
+  s1 [label="① Upgrade check\nv2 adds a UDP heartbeat\ndiff: +socket +sendto\nwatchdog.c:31, 37", fillcolor="#fff4e5", color="#f2a600"];
+  s2 [label="② Real CVE (Apache 2.4.49)\ntraversal to /etc/passwd\nDocker default → leaked\nSandSmith → 403"];
+  s3 [label="③ Kubernetes (k9s)\n17 attacks injected into nginx\nunprotected: 6 succeed\nSandSmith: 17 / 17 blocked", fillcolor="#e6f4ea", color="#7bbf8a"];
+  s1 -> s2 -> s3;
 }
 ```
 :::
 
 ::: b
-![h:300](figures/demo-protected.jpg)
+![h:300](figures/demo-k9s.jpg)
 :::
 
 ::: c
-- Frame from step ③: traversal → **403**, backdoor → **fork: Operation not permitted**, every injected attack `errno=1` (EPERM), pages still served
+- Frame from ③: every injected attack is refused, `errno=1` (EPERM) or `13` (EACCES), while both sites keep answering HTTP 200
 - Real terminals, every command really runs
-- Also on Kubernetes (k9s): protected vs unprotected nginx, HTTP 200 throughout
+- Reproduce from a clone: `demo/k8s/setup.sh`, then `demo/k8s/k9s.sh`
 :::
 
 ## PoC · Results
-### 18 real services, same run: ~3× the attacks blocked
+### 18 real services, same run: 98% of attack probes blocked, next best 39%
 
 <!--
 （約 1 分 10 秒）
 Demo 是單一程式，接著用大規模實驗驗證。
 
-我們挑了 18 支真實的開源服務，像 nginx、redis、postgres、etcd、envoy，每支兩個版本，共 36 個版本。其中 6 支是規則都定好之後才第一次測，避免我們針對它們調整。每種方法都只用 50 次正常請求錄製，接著用三種測試：第一，126 項錄製時沒跑過的功能，看會不會誤擋正常功能；第二，180 次從外部發動的攻擊；第三，17 種直接在服務程序內部發出的攻擊 syscall，模擬已經被 RCE、也就是遠端執行程式碼之後的情況。五種方法在同一場、同樣的容器設定下跑。
+我們挑了 18 支真實的開源服務，像 nginx、redis、postgres、etcd、envoy，每支兩個版本，共 36 個版本。其中 6 支是規則都定好之後才第一次測，避免我們針對它們調整。SandSmith 和 SPO 只用 50 次正常請求錄製，Kubescape 學習時用了約 19,000 次，條件對它比較有利。接著用三種測試：第一，126 項錄製時沒跑過的功能，看會不會誤擋正常功能；第二，180 次從外部發動的攻擊；第三，17 種直接在服務程序內部發出的攻擊 syscall，模擬已經被 RCE、也就是遠端執行程式碼之後的情況。五種方法在同一場、同樣的容器設定下跑。
 
-結果看三張圖：外部攻擊，競品擋 19% 到 39%，SandSmith 擋 97.8%；程序內攻擊，競品最高 53%，SandSmith 93.3%，大約三倍。誤擋方面，SandSmith 是 12.7%，和 SPO 的 11.9% 相近，主要來自 JIT 類服務。補充一點：Kubescape 學習時用了約 19,000 次請求，條件對它比較有利，SandSmith 仍然勝出。
+結果看三張圖：外部攻擊，競品擋 19% 到 39%，SandSmith 擋 97.8%；程序內攻擊，競品最高 53%，SandSmith 93.3%。誤擋方面，SandSmith 是 12.7%，和 SPO 的 11.9% 相近，主要來自 JIT 類服務。
 -->
 
 <!-- _layout: middle -->
 
 ![](figures/compare.svg)
 
-- **Setup**: 18 services × 2 versions (nginx, redis, postgres, etcd, envoy …), 6 held out until rules were frozen; 50 training requests; then **126 unseen feature tests, 180 attack probes, 17 in-process attack syscalls**; same image, fresh container, UID 65534, all caps dropped.
-- Kubescape learned from ~19,000 requests (vs 50): the comparison favours it, and SandSmith still wins.
+- **Setup**: 18 services × 2 versions (nginx, redis, postgres, etcd, envoy …), 6 held out until rules were frozen; 50 training requests (Kubescape ~19,000); then **126 unseen feature tests, 180 attack probes, 19 in-process checks per version**; same image, fresh container, UID 65534, all caps dropped.
+- vs SPO: **3.1×** the external probes and **2.7×** the in-process attacks blocked; vs the best competitor (Kubescape-raw): **2.5×** and **1.8×**
 
 [Data: docs/testing.md (output/compare18), SandSmith v0.8.3, all five methods in the same run.]{.faint}
 
@@ -354,7 +357,7 @@ Demo 是單一程式，接著用大規模實驗驗證。
 （約 1 分鐘）
 最後是兩種真實案例：真實的漏洞，和真實的升級事故。
 
-上表是 7 個公開漏洞的實際攻擊程式。Apache 的路徑穿越漏洞可以讀 /etc/passwd，Docker 預設、SPO、Kubescape 全部被打穿。原因是它們只看 syscall 名稱，而讀檔本來就是網頁伺服器正常要做的事；只有 SandSmith 用 Landlock 限制了路徑，所以擋下來。另外三種遠端執行指令的攻擊，Docker 預設全部被打穿，錄製類的工具都擋下。
+上表是 7 個公開漏洞的實際攻擊程式。Apache 的路徑穿越漏洞可以讀 /etc/passwd，Docker 預設、SPO、Kubescape 全部被打穿。原因是它們只看 syscall 名稱，而讀檔本來就是網頁伺服器正常要做的事；這幾種 seccomp 規則裡，只有 SandSmith 另外用 Landlock 限制了路徑，所以擋下來。SPO 的 AppArmor 和 SELinux 功能我們沒有測。另外三種遠端執行指令的攻擊，Docker 預設全部被打穿，錄製類的工具都擋下。
 
 下表是 4 個真實的升級事故，都是新版多用了一個 syscall，結果被舊規則擋壞，例如 clone3、pwritev2。sandsmith diff 4 個全部在升級前就抓到，重新錄製之後也都恢復正常。這對應到問題頁的「太嚴」。
 
@@ -382,7 +385,7 @@ Demo 是單一程式，接著用大規模實驗驗證。
 :::
 
 ::: c
-- **Only SandSmith stops the file read**: seccomp cannot see paths, Landlock can
+- **Only SandSmith stops the file read**: seccomp cannot see paths, Landlock can (SPO's SELinux / AppArmor not tested)
 - **Upgrades: 4 / 4 caught**; re-recording fixes all 4
 - **Redis's own test suite**: 2.7% broken vs 18% (SPO), 19% (Kubescape)
 - **Self-attack**: 12 / 12 bypass tests blocked in CI (io_uring, `/proc/self/mem` …)
@@ -398,7 +401,7 @@ Demo 是單一程式，接著用大規模實驗驗證。
 第 3 到 5 頁是解法，以及和競品的比較。
 第 6 頁是市場規模。第 7 頁是技術可行性。
 第 8 到 10 頁是 demo 和實驗數據。
-程式碼都在 GitHub 上，有 CI 和完整的 README，可以直接重現。
+程式碼都在 GitHub 上，有 CI 和 README，demo 用到的規則也附在裡面，下載後就能重跑。
 
 謝謝大家，歡迎提問。
 -->
@@ -413,8 +416,8 @@ Demo 是單一程式，接著用大規模實驗驗證。
 | Solution | 3–5 | Two-phase seccomp + W^X + Landlock, PR diff with source lines; no competitor combines both |
 | Market size | 6 | TAM $3.06B, SAM $0.49B (+23.8% / yr), SOM beachhead ~$0.42M / yr; open core, free CI check first |
 | Feasibility | 7 | Mainline Linux only, Z3 36 / 36, 12 services survive 5-min load at 84–105% throughput |
-| PoC demo & data | 8–10 | Live demo; 18 services: **97.8%** probes, **93.3%** in-process attacks blocked vs ≤ 53%; **4.76%** broken; 7 / 7 exploits, 4 / 4 upgrade incidents |
-| PoC code | GitHub | Modular Go CLI, CI with 12 bypass tests, README with reproduce commands |
+| PoC demo & data | 8–10 | Demo video; 18 services: **97.8%** probes, **93.3%** in-process attacks blocked vs ≤ 53% (v0.8.3); **4.76%** features broken (v0.8.7); 7 / 7 exploits, 4 / 4 upgrade incidents |
+| PoC code | GitHub | Modular Go CLI, CI with 12 bypass tests, README, Docker and k9s demos run from a clone |
 
 ## Appendix (Q&A)
 ### A1. Version history: fewer features broken, same attacks blocked

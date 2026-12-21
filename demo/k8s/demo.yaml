@@ -16,7 +16,7 @@ metadata:
 spec:
   containers:
   - name: nginx
-    image: sandsmith-demo-nginx:1.18.0-v0.8.7
+    image: sandsmith-demo-nginx:1.18.0
     imagePullPolicy: Never
     command: ["/sandsmith/sandsmith", "run", "--runtime-profile", "/sandsmith/runtime.json",
               "--transition-syscall", "accept4", "--",
@@ -39,7 +39,7 @@ metadata:
 spec:
   containers:
   - name: nginx
-    image: sandsmith-demo-nginx:1.18.0-v0.8.7
+    image: sandsmith-demo-nginx:1.18.0
     imagePullPolicy: Never
     command: ["/sandsmith/sandsmith", "record", "--transition-syscall", "accept4", "--stack-depth", "0",
               "--output", "/tmp/trace.json", "--",
@@ -71,7 +71,7 @@ metadata:
 spec:
   containers:
   - name: curl
-    image: sandsmith-demo-nginx:1.18.0-v0.8.7
+    image: sandsmith-demo-nginx:1.18.0
     imagePullPolicy: Never
     command: ["sh", "-c", "while true; do for s in nginx-sandsmith nginx-unprotected; do echo \"$s HTTP $(curl -s -o /dev/null -w '%{http_code}' --max-time 2 http://$s:8080/)\"; done; sleep 3; done"]
     securityContext:

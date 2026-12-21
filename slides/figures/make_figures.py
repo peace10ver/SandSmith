@@ -78,7 +78,7 @@ hbars(axes[2], methods, [0.0, 11.90, 15.87, 15.87, 12.70],
 fig.subplots_adjust(wspace=0.08)
 save(fig, "compare")
 
-# 4. 5-minute wrk load, v0.8.6 rules, rps(SandSmith) / rps(unconfined). docs/security-tests.md.
+# 4. 5-minute wrk load, v0.8.6 rules, rps(SandSmith) / rps(unconfined). docs/testing.md.
 load = {"nginx": (81306, 68183), "lighttpd": (68603, 60040), "prometheus": (63625, 54912),
         "apache": (75701, 69952), "gunicorn": (1971, 1890), "caddy": (70818, 68313),
         "jetty": (113486, 110582), "etcd": (87023, 85579), "fastify": (60729, 60752),

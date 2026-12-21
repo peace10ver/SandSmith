@@ -1,0 +1,11 @@
+# Shift-Z sends the test hook's signal to the selected pod. The container layer
+# blocks an interactive bash (job control), so no shell is opened in the pod.
+plugins:
+  sandsmith-attack:
+    shortCut: Shift-Z
+    description: Inject attack
+    scopes: [pods]
+    command: kubectl
+    background: true
+    confirm: false
+    args: [exec, --context, $CONTEXT, -n, $NAMESPACE, $NAME, --, sh, -c, kill -USR2 1]

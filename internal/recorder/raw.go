@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// RawTrace is the existing Python recorder's v1 data contract. An optional
+// RawTrace is the v1 raw trace that record writes and explain reads. An optional
 // event-local map list is used only for ambiguous address spaces after exec.
 type RawTrace struct {
 	SchemaVersion      string              `json:"schema_version"`
@@ -204,7 +204,7 @@ func ExplainRaw(raw *RawTrace) (*Trace, error) {
 				}
 			}
 			// frame() uses sorted nonoverlapping mappings. Select this exact
-			// mapping first, just as the legacy Python symbolizer does.
+			// mapping first, so overlapping maps keep first-match semantics.
 			var one []mapping
 			if m, ok := mapAt(maps, pc); ok {
 				one = []mapping{m}

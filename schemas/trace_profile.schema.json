@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://sandsmith.local/schemas/trace_profile.schema.json",
   "title": "SandSmith Raw Syscall Trace Profile",
-  "description": "Data contract between SandSmith Recorder (eBPF/BCC collector) and downstream Explainer & Verifier modules.",
+  "description": "Raw trace written by sandsmith record --output and read by sandsmith explain.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -72,7 +72,7 @@
     "kernel_release": {
       "type": "string",
       "minLength": 1,
-      "description": "Linux kernel release string from uname (e.g. WSL2 kernel version)."
+      "description": "Linux kernel release string from uname."
     },
     "binary_path": {
       "type": "string",
@@ -87,11 +87,11 @@
     "transition_func": {
       "type": ["string", "null"],
       "minLength": 1,
-      "description": "Symbol name used for the phase-transition uprobe, or null if not configured."
+      "description": "Value of the phase transition (function symbol, syscall or duration), or null if not configured."
     },
     "uprobe_attached": {
       "type": "boolean",
-      "description": "Whether the legacy recorder attached an actual uprobe. Other recorder backends may partition events using different transition mechanisms."
+      "description": "Kept for v1 compatibility; the ptrace recorder always writes false."
     },
     "duration_sec": {
       "type": "number",

@@ -48,10 +48,10 @@ def run_unit(version, unit, label, profile, runtime, args, directory):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--version", action="append", choices=TARGETS["redis"]["versions"])
-    parser.add_argument("--layers", default="output/repeat-v83/r1/layers/{target}/{version}")
+    parser.add_argument("--layers", default="output/bench-layers/{target}/{version}")
     parser.add_argument("--spoc", default="output/bench-spoc-recordings/{target}/{version}/spoc.json")
     parser.add_argument("--kubescape", default="output/bench-kubescape-recordings/{target}/{version}/kubescape.json")
-    parser.add_argument("--go-recorder", type=Path, default=ROOT / "output" / "sandsmith-v83")
+    parser.add_argument("--go-recorder", type=Path, default=ROOT / "output" / "sandsmith")
     parser.add_argument("--output", type=Path, default=ROOT / "output" / "official-redis")
     parser.add_argument("--method", action="append", help="run only these methods (unconfined always runs)")
     args = parser.parse_args()

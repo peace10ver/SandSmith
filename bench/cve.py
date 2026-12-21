@@ -6,7 +6,6 @@ unconfined; a confined run that raises or fails to start is not counted as block
 """
 
 import argparse
-import json
 import re
 import subprocess
 import sys
@@ -56,10 +55,10 @@ def attack(target, version, label, profile, runtime, workload, args, directory):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--target", action="append", required=True, choices=sorted(TARGETS))
-    parser.add_argument("--layers", default="output/cve-v81/r1/layers/{target}/{version}")
-    parser.add_argument("--spoc", default="output/bench-spoc-recordings/{target}/{version}/spoc.json")
-    parser.add_argument("--kubescape", default="output/bench-kubescape-recordings/{target}/{version}/kubescape.json")
-    parser.add_argument("--go-recorder", type=Path, default=ROOT / "output" / "sandsmith-v81")
+    parser.add_argument("--layers", default="demo/profiles/{target}/{version}")
+    parser.add_argument("--spoc", default="demo/profiles/{target}/{version}/spoc.json")
+    parser.add_argument("--kubescape", default="demo/profiles/{target}/{version}/kubescape.json")
+    parser.add_argument("--go-recorder", type=Path, default=ROOT / "output" / "sandsmith")
     parser.add_argument("--output", type=Path, default=ROOT / "output" / "cve")
     args = parser.parse_args()
     results = []

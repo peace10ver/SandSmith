@@ -133,7 +133,7 @@ func BuildLayers(trace *recorder.Trace, extra []string, allowIOURing bool) (oute
 	return outer, runtime, err
 }
 
-// CPolicy preserves the old Python exporter's linkable policy function.
+// CPolicy renders the policy as a linkable libseccomp C function (export --c-output).
 func CPolicy(policy *DockerProfile) string {
 	var out strings.Builder
 	out.WriteString("/* SandSmith generated libseccomp policy. */\n#include <seccomp.h>\n#include <errno.h>\n\n#ifndef SCMP_ACT_KILL_PROCESS\n#define SCMP_ACT_KILL_PROCESS SCMP_ACT_KILL\n#endif\n\nint sandsmith_apply_seccomp(void) {\n    scmp_filter_ctx ctx = seccomp_init(SCMP_ACT_KILL_PROCESS);\n    if (ctx == NULL) return -ENOMEM;\n    int rc = 0;\n")
@@ -158,8 +158,8 @@ func CPolicy(policy *DockerProfile) string {
 	return out.String()
 }
 
-// ReadRuntime accepts the generated simple allowlist JSON, including the old
-// Python exporter's optional comments. Reject conditional or non-allow rules.
+// ReadRuntime accepts the generated simple allowlist JSON, including optional
+// comments. Reject conditional or non-allow rules.
 // It also returns the socket kinds when socket() is allowed only
 // conditionally (nil when socket is unconditional or absent).
 func ReadRuntime(data []byte, architecture string) ([]int, []recorder.SocketKind, error) {

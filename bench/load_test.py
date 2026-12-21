@@ -43,9 +43,9 @@ def main():
     parser.add_argument("--target", action="append", choices=(*HTTP, "redis"))
     parser.add_argument("--duration", type=int, default=300)
     parser.add_argument("--control-duration", type=int, default=60, help="unconfined control run")
-    parser.add_argument("--layers", default="output/repeat-v83/r1/layers/{target}/{version}",
+    parser.add_argument("--layers", default="output/bench-layers/{target}/{version}",
                         help="a missing target falls back to the same path under holdout-")
-    parser.add_argument("--go-recorder", type=Path, default=ROOT / "output" / "sandsmith-v83")
+    parser.add_argument("--go-recorder", type=Path, default=ROOT / "output" / "sandsmith")
     parser.add_argument("--output", type=Path, default=ROOT / "output" / "load")
     args = parser.parse_args()
     args.spoc = args.kubescape = "/nonexistent"  # SandSmith against an unconfined control only

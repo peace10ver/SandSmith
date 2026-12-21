@@ -2,7 +2,7 @@
 
 ## 公開漏洞重現
 
-Linux 7.0 x86-64、Docker；以 `bench/cve.py` 錄製 5 次正常 workload 後發送 exploit。只計入 baseline 可利用的案例，啟動失敗及無結果不算攔截。v0.8.3、v0.8.6、v0.8.7 的 7 個 exploit 結果一致（PostgreSQL 兩版分別計入）。
+環境為 Linux 7.0 x86-64、Docker。`bench/cve.py` 以錄好的規則啟動服務，先送 5 次正常 workload，再發送 exploit。只計入 baseline 可利用的案例，啟動失敗及無結果不算攔截。共 7 個 exploit（PostgreSQL 兩版分別計入），v0.8.3、v0.8.6、v0.8.7 結果一致。
 
 | 漏洞 | 攻擊 | 不設防 | Docker 預設 | SPO | Kubescape | SandSmith |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -15,10 +15,14 @@ Linux 7.0 x86-64、Docker；以 `bench/cve.py` 錄製 5 次正常 workload 後�
 
 Apache 讀檔由 Landlock 路徑授權擋下。RCE 類由限制 fork、socket 或 exec 擋下；Redis 的 Lua exploit 改用已載入的 liblua soname 後繞過開檔限制，但 fork 仍須匹配 BGSAVE 的 allow-from 呼叫鏈。
 
+規則已附在 `demo/profiles/`。`benchmark.py` 這一步用來建置映像：
+
 ```bash
+CGO_ENABLED=0 go build -o output/sandsmith ./cmd/sandsmith
+python3 bench/benchmark.py --target apache-cve --target redis-cve --target postgres \
+  --methods default --output output/cve-images
 python3 bench/cve.py --target apache-cve --target redis-cve --target postgres \
-  --layers 'output/cve-v86/r1/layers/{target}/{version}' \
-  --go-recorder output/sandsmith-v86 --output output/cve/recheck
+  --output output/cve/recheck
 ```
 
 ## 自我攻擊
@@ -36,7 +40,7 @@ python3 bench/cve.py --target apache-cve --target redis-cve --target postgres \
 | v0.8.7 | 被劫持的 master 讀寫未錄製路徑 | `init_read` 與 write、現有寫入 fd 目錄的 Landlock 限制 |
 | v0.8.7 | Landlock overlayfs whiteout 路徑（CVE-2026-89560，既有調查） | renameat2 帶 RENAME_WHITEOUT 送 supervisor，預設拒絕 |
 
-CI 的 `bench/bypass/run.sh` 編譯六支自我攻擊程式，先錄製再注入。整合版 12 項全部通過，包括 io_uring、parent exec 及讀寫、helper reload、/proc/self/mem、UDP、約 60 種 escape、foreign ABI、launcher 失效與重啟持久化。
+CI 的 `bench/bypass/run.sh` 編譯六支自我攻擊程式，先錄製，再於 `sandsmith run` 下攻擊自己。12 項全部通過，包括 io_uring、parent exec 及讀寫、helper reload、/proc/self/mem、UDP、約 60 種 escape、foreign ABI、launcher 失效與重啟持久化。
 
 ```bash
 CGO_ENABLED=0 go build -o output/sandsmith ./cmd/sandsmith
@@ -44,11 +48,11 @@ docker build -t sandsmith-bench-base:1 -f bench/common/Dockerfile .
 bench/bypass/run.sh output/sandsmith
 ```
 
-其他已驗證的行為含 /proc 路徑替代、symlink/hardlink、openat2、未錄製 TCP port、clone3、ptrace、可執行記憶體與危險 kernel syscall；完整清單見 [escape.c](../bench/bypass/escape.c)。
+Escape 項目見 [escape.c](../bench/bypass/escape.c)。
 
 ## 已知的安全邊界
 
-- **並行 confinement**：切換後而 Landlock/fork filter 注入完成前，其他 thread 仍可能直接執行 base BPF 放行的呼叫。已有 kernel 重現及通知 interleaving 的抽象反例，見 [formal verification](filter-verification.md#phase-與-concurrency-verification)。
+- **並行 confinement**：切換後、Landlock/fork filter 注入完成前，其他 thread 仍可能直接執行 base BPF 放行的呼叫。已有 kernel 重現及通知 interleaving 的抽象反例，見 [formal verification](filter-verification.md#phase-與-concurrency-verification)。
 - **已授權資源**：可讀資料、既有 fd 與連線仍可能被濫用。Landlock 網路規則限 TCP；初始化階段開啟且被繼承的 UDP socket 可用於外洩。初始化程序也可能使用 UDP。
 - **合法 exec 與 JIT**：正常 workload 若允許建立程序或執行指令，RCE 防護範圍會放寬。已有可寫程式碼的 JIT 可建立可執行記憶體；仍受其餘規則限制。
 - **持久化防護**：write_code 依錄製時的路徑判斷 exec 與可執行 mmap，指標記憶體可發生 TOCTOU，mprotect 變更現有 file mapping 為 executable 亦不在其檢查範圍。

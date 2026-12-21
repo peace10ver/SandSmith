@@ -247,12 +247,7 @@ func filterBytes(instructions []unix.SockFilter) []byte {
 	return data
 }
 
-// installLandlock confines one thread (Landlock is per thread) to the rules.
-func installLandlock(pid int, info syscallInfo, rules []landlockRule, handled uint64) error {
-	return installConfinement(pid, info, rules, handled, nil)
-}
-
-// installConfinement confines one thread: Landlock rules unless rules is
+// installConfinement confines one thread (Landlock is per thread): Landlock rules unless rules is
 // nil, then the seccomp filter unless filter is nil.
 func installConfinement(pid int, info syscallInfo, rules []landlockRule, handled uint64, filter []byte) error {
 	return inject(pid, info, func(original unix.PtraceRegs) error {
