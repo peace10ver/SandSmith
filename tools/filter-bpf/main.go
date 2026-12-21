@@ -27,7 +27,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	numbers, families, err := profile.ReadRuntime(data, "x86_64")
+	numbers, sockets, err := profile.ReadRuntime(data, "x86_64")
 	if err != nil {
 		return err
 	}
@@ -60,13 +60,13 @@ func run() error {
 		fork = recorder.ForkFilterBytes()
 	}
 	return json.NewEncoder(os.Stdout).Encode(struct {
-		Program        []byte         `json:"program"`
-		ForkFilter     []byte         `json:"fork_filter,omitempty"`
-		Allowlist      []int          `json:"allowlist"`
-		SocketFamilies []int          `json:"socket_families"`
-		Notify         []int          `json:"notify"`
-		Syscalls       map[string]int `json:"syscalls"`
-	}{recorder.RuntimeFilterBytes(numbers, families, notify, !*forkClone), fork, numbers, families, notify, info.SyscallNames})
+		Program    []byte                `json:"program"`
+		ForkFilter []byte                `json:"fork_filter,omitempty"`
+		Allowlist  []int                 `json:"allowlist"`
+		Sockets    []recorder.SocketKind `json:"sockets"`
+		Notify     []int                 `json:"notify"`
+		Syscalls   map[string]int        `json:"syscalls"`
+	}{recorder.RuntimeFilterBytes(numbers, sockets, notify, !*forkClone), fork, numbers, sockets, notify, info.SyscallNames})
 }
 
 func main() {

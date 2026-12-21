@@ -110,7 +110,8 @@ const (
 	allowCall verdict = iota
 	denyCall
 	denyExecutableMemory
-	checkCaller // outside the allowlist: an --allow-from caller may still use it
+	checkCaller     // outside the allowlist: an --allow-from caller may still use it
+	denyPlantedCode // running or mapping code from a writable directory that held none in training
 )
 
 type procPhase struct {
@@ -122,7 +123,7 @@ type procPhase struct {
 type supervisor struct {
 	listener   int
 	allowed    map[int]bool
-	families   map[int]bool // nil: any family
+	sockets    []SocketKind // nil: any socket
 	transition int          // syscall number, -1 for none
 	after      time.Duration
 	start      time.Time
@@ -132,6 +133,7 @@ type supervisor struct {
 	root       int
 	rules      []landlockRule // nil: no Landlock path rules
 	execs      []string       // programs the exec lock lets initializing processes run
+	paths      *FilePaths     // nil: no Landlock path rules, no planted-code check
 	forkFilter []byte         // injected at the transition: forks denied in the kernel (nil: the supervisor judges them)
 	handled    uint64
 
@@ -166,7 +168,9 @@ func (sv *supervisor) decide(inRuntime bool, number int, args [6]uint64) verdict
 		return checkCaller
 	case number == unix.SYS_CLONE && args[0]&unix.CLONE_THREAD == 0:
 		return checkCaller // a new process, not a thread
-	case number == unix.SYS_SOCKET && sv.families != nil && !sv.families[int(int32(args[0]))]:
+	case number == unix.SYS_RENAMEAT2 && args[4]&unix.RENAME_WHITEOUT != 0:
+		return checkCaller // overlayfs whiteout: Landlock missed it (CVE-2026-89560)
+	case number == unix.SYS_SOCKET && sv.sockets != nil && !slices.ContainsFunc(sv.sockets, func(k SocketKind) bool { return k.Allows(SocketKindOf(args)) }):
 		return checkCaller
 	}
 	return allowCall
@@ -295,9 +299,16 @@ func (sv *supervisor) confine(tgid int, start string) {
 	}
 }
 
-// needsExecLock: training saw no exec once serving had begun.
+// initLock says what lockExec confines in processes still initializing:
+// execution when training saw no exec once serving had begun, files when
+// the profile records where they read (init_read).
+func (sv *supervisor) initLock() (execs, files bool) {
+	return !sv.allowed[unix.SYS_EXECVE] && !sv.allowed[unix.SYS_EXECVEAT], sv.paths != nil && sv.paths.InitRead != nil
+}
+
 func (sv *supervisor) needsExecLock() bool {
-	return !sv.allowed[unix.SYS_EXECVE] && !sv.allowed[unix.SYS_EXECVEAT] && !sv.execLocked.Load()
+	execs, files := sv.initLock()
+	return (execs || files) && !sv.execLocked.Load()
 }
 
 // lockExec runs when the first process starts serving. Processes that never
@@ -307,16 +318,39 @@ func (sv *supervisor) needsExecLock() bool {
 // execution and allows only the target and its ELF interpreter, so a master
 // can still re-execute itself on reload (HAProxy). Landlock checks the path
 // in the kernel; judging execve's path argument here could be raced.
+// With init_read the layer also confines files: reads to where training read
+// (init_read, read) and writes to where it wrote, so a hijacked master or a
+// helper shell (Erlang's erl_child_setup runs os:cmd) cannot read files the
+// program never read, while a reload rereads the same configuration.
 func (sv *supervisor) lockExec(serving int) error {
 	exe, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", sv.root))
 	if err != nil {
 		return err
 	}
+	lockExecs, lockFiles := sv.initLock()
 	var rules []landlockRule
-	for _, program := range append([]string{exe}, sv.execs...) {
-		for _, path := range []string{program, elfInterpreter(program), scriptInterpreter(program)} {
-			if path != "" {
-				rules = append(rules, landlockRule{path, unix.LANDLOCK_ACCESS_FS_EXECUTE})
+	var handled uint64
+	if lockFiles {
+		handled = sv.handled &^ unix.LANDLOCK_ACCESS_FS_EXECUTE // no execution from data directories
+		for _, rule := range landlockRules(sv.paths) {
+			rule.access &^= unix.LANDLOCK_ACCESS_FS_EXECUTE
+			rules = append(rules, rule)
+		}
+		for _, dir := range sv.paths.InitRead {
+			rules = append(rules, landlockRule{dir, landlockRead})
+		}
+		// a /proc/self rule opened here covers only this process, not workers it forks later
+		if slices.ContainsFunc(sv.paths.Read, func(path string) bool { return under(path, "/proc/self") }) {
+			rules = append(rules, landlockRule{"/proc", landlockRead})
+		}
+	}
+	if lockExecs {
+		handled |= unix.LANDLOCK_ACCESS_FS_EXECUTE
+		for _, program := range append([]string{exe}, sv.execs...) {
+			for _, path := range []string{program, elfInterpreter(program), scriptInterpreter(program)} {
+				if path != "" { // a script's interpreter reads it
+					rules = append(rules, landlockRule{path, unix.LANDLOCK_ACCESS_FS_EXECUTE | unix.LANDLOCK_ACCESS_FS_READ_FILE})
+				}
 			}
 		}
 	}
@@ -331,7 +365,13 @@ func (sv *supervisor) lockExec(serving int) error {
 				continue
 			}
 			fresh, done[tgid] = true, true
-			if err := sv.confineThreads(tgid, rules, unix.LANDLOCK_ACCESS_FS_EXECUTE, nil); err != nil && !exiting(tgid) {
+			own := rules
+			if lockFiles { // logs it holds open: a master reopens them on USR1 and HUP, wherever this run's configuration put them
+				for _, dir := range openWriteDirs(tgid) {
+					own = append(slices.Clip(own), landlockRule{dir, landlockWrite &^ unix.LANDLOCK_ACCESS_FS_EXECUTE})
+				}
+			}
+			if err := sv.confineThreads(tgid, own, handled, nil); err != nil && !exiting(tgid) {
 				return fmt.Errorf("exec lock of %d: %w", tgid, err)
 			}
 		}
@@ -339,6 +379,29 @@ func (sv *supervisor) lockExec(serving int) error {
 			return nil
 		}
 	}
+}
+
+// openWriteDirs are the directories of regular files pid holds open for writing.
+func openWriteDirs(pid int) []string {
+	entries, _ := os.ReadDir(fmt.Sprintf("/proc/%d/fd", pid))
+	var dirs []string
+	for _, entry := range entries {
+		path, err := os.Readlink(fmt.Sprintf("/proc/%d/fd/%s", pid, entry.Name()))
+		info, statErr := os.Stat(path)
+		if err != nil || statErr != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		fdinfo, _ := os.ReadFile(fmt.Sprintf("/proc/%d/fdinfo/%s", pid, entry.Name()))
+		for _, line := range strings.Split(string(fdinfo), "\n") {
+			if value, ok := strings.CutPrefix(line, "flags:"); ok {
+				flags, _ := strconv.ParseUint(strings.TrimSpace(value), 8, 64)
+				if dir, ok := ruleDir(path, true); ok && flags&unix.O_ACCMODE != unix.O_RDONLY {
+					dirs = insertSortedString(dirs, dir)
+				}
+			}
+		}
+	}
+	return dirs
 }
 
 // descendants lists root and every process below it.
@@ -579,12 +642,21 @@ func (sv *supervisor) handle(n seccompNotif) {
 	if v == denyExecutableMemory && sv.jit(tgid) {
 		v = allowCall
 	}
+	planted := ""
+	if v == allowCall && sv.paths != nil {
+		if path := codeTarget(int(n.Pid), number, n.Data.Args); path != "" && sv.paths.Planted(path) {
+			v, planted = denyPlantedCode, path
+		}
+	}
 	switch v {
 	case allowCall:
 		resp.Flags = unix.SECCOMP_USER_NOTIF_FLAG_CONTINUE
 	case denyExecutableMemory:
 		resp.Error = -int32(unix.EPERM)
 		sv.reportOnce("SANDSMITH_WX_DENIED syscall=" + sv.name(number))
+	case denyPlantedCode: // EACCES, as from a noexec mount
+		resp.Error = -int32(unix.EACCES)
+		sv.reportOnce(fmt.Sprintf("SANDSMITH_PLANTED_CODE_DENIED syscall=%s path=%s", sv.name(number), planted))
 	default:
 		resp.Error = -int32(unix.EPERM)
 		sv.reportOnce(fmt.Sprintf("SANDSMITH_RUNTIME_DENIED syscall=%s errno=1", sv.name(number)))
@@ -819,19 +891,14 @@ func Enforce(ctx context.Context, options Options) (*Trace, error) {
 	sv := &supervisor{
 		allowed: map[int]bool{}, transition: -1, after: options.TransitionAfter, start: start,
 		allowFrom: map[string]map[int]bool{}, names: info.SyscallNumbers, launcher: os.Getpid(),
-		rules: rules, handled: handled, execs: execs,
+		rules: rules, handled: handled, execs: execs, paths: options.LandlockPaths,
 		procs: map[int]procPhase{}, held: map[int][]seccompNotif{}, reported: map[string]bool{}, symbolizer: newSymbolizer(),
 	}
 	defer sv.symbolizer.close()
 	for _, number := range numbers {
 		sv.allowed[number] = true
 	}
-	if options.SocketFamilies != nil {
-		sv.families = map[int]bool{}
-		for _, family := range options.SocketFamilies {
-			sv.families[family] = true
-		}
-	}
+	sv.sockets = options.Sockets
 	for function, names := range options.AllowFrom {
 		sv.allowFrom[function] = map[int]bool{}
 		for _, name := range names {
@@ -850,7 +917,7 @@ func Enforce(ctx context.Context, options Options) (*Trace, error) {
 	if forkInKernel {
 		sv.forkFilter = ForkFilterBytes()
 	}
-	cfg.Filter = RuntimeFilterBytes(numbers, options.SocketFamilies, notify, forkInKernel)
+	cfg.Filter = RuntimeFilterBytes(numbers, options.Sockets, notify, forkInKernel)
 
 	if options.LandlockNet != nil {
 		// Landlock is per thread and inherited by children: restricting this

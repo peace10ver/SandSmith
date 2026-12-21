@@ -89,7 +89,8 @@ func record(args []string, enforcing bool) (int, error) {
 	if *output == "-" || *explainedOutput == "-" || *profileOutput == "-" {
 		stdout = os.Stderr
 	}
-	var runtimeIDs, socketFamilies []int
+	var runtimeIDs []int
+	var sockets []recorder.SocketKind
 	var landlockNet *recorder.NetPorts
 	var landlockPaths *recorder.FilePaths
 	if enforcing {
@@ -101,7 +102,7 @@ func record(args []string, enforcing bool) (int, error) {
 			return 1, err
 		}
 		architecture := map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[runtime.GOARCH]
-		runtimeIDs, socketFamilies, err = profile.ReadRuntime(data, architecture)
+		runtimeIDs, sockets, err = profile.ReadRuntime(data, architecture)
 		if err != nil {
 			return 1, err
 		}
@@ -116,7 +117,7 @@ func record(args []string, enforcing bool) (int, error) {
 	defer cancel()
 	options := recorder.Options{
 		Command: flags.Args(), Duration: *duration, TransitionSyscall: *transitionSyscall,
-		TransitionFunc: *transitionFunc, TransitionAfter: *transitionAfter, StackDepth: *stackDepth, Stdout: stdout, RuntimeSyscalls: runtimeIDs, SocketFamilies: socketFamilies, LandlockNet: landlockNet, LandlockPaths: landlockPaths,
+		TransitionFunc: *transitionFunc, TransitionAfter: *transitionAfter, StackDepth: *stackDepth, Stdout: stdout, RuntimeSyscalls: runtimeIDs, Sockets: sockets, LandlockNet: landlockNet, LandlockPaths: landlockPaths,
 		AllowFrom: allowFrom,
 	}
 	run := recorder.Record

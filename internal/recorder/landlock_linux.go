@@ -18,6 +18,113 @@ type FilePaths struct {
 	Write []string `json:"write"`
 	Read  []string `json:"read"`
 	Exec  []string `json:"exec,omitempty"`
+	// WriteCode are the Write directories the program ran or mapped code from
+	// (a JVM extracting a native library into /tmp). The launcher refuses to run
+	// or map code from any other Write directory, in every phase: code planted
+	// there while serving would otherwise load at the next start, before the
+	// runtime layer exists (PostgreSQL's shared_preload_libraries).
+	WriteCode []string `json:"write_code,omitempty"`
+	// InitRead holds where processes read while not serving (initialization,
+	// and a master or helper after serving began). Once serving begins, the
+	// launcher confines processes still initializing to InitRead, Read and
+	// Write: a reload rereads the same configuration, but a hijacked master
+	// or a helper shell cannot read files the program never read.
+	InitRead []string `json:"init_read,omitempty"`
+	// cwds are working directories of serving processes, loaded the files read
+	// while initializing and code the programs run or mapped executable; finish
+	// decides which cwds become writable and which Write directories hold code.
+	cwds   []string
+	loaded map[string]bool
+	code   map[string]bool
+}
+
+func under(path, dir string) bool {
+	return path == dir || strings.HasPrefix(path, dir+"/") || dir == "/"
+}
+
+func anyUnder(files map[string]bool, dir string) bool {
+	for file := range files {
+		if under(file, dir) {
+			return true
+		}
+	}
+	return false
+}
+
+func (paths *FilePaths) finish() {
+	// A serving process's working directory is writable unless the program
+	// loaded code or configuration from under it while initializing (WORKDIR
+	// /app with app.py): a worker that can rewrite its own code runs it
+	// unconfined in the next worker it forks or the next restart.
+	for _, dir := range paths.cwds {
+		if !anyUnder(paths.loaded, dir) {
+			paths.Write = insertSortedString(paths.Write, dir)
+		}
+	}
+	for _, dir := range paths.Write {
+		if anyUnder(paths.code, dir) {
+			paths.WriteCode = insertSortedString(paths.WriteCode, dir)
+		}
+	}
+}
+
+// Planted reports whether running or mapping path as code would load it from
+// a writable directory that held no code in training.
+func (paths *FilePaths) Planted(path string) bool {
+	inside := func(dirs []string) bool {
+		for _, dir := range dirs {
+			if under(path, dir) {
+				return true
+			}
+		}
+		return false
+	}
+	return inside(paths.Write) && !inside(paths.WriteCode)
+}
+
+// codeTarget names the file an execve, execveat or executable file mmap would
+// load ("" for anything else), symlinks resolved as the kernel would.
+// shortcut: execve's path is read from the caller's memory and could change
+// before the kernel reads it; the callers here are initializing programs
+// loading files an attacker planted, not running attacker code. mprotect of a
+// file mapping to PROT_EXEC is not judged.
+func codeTarget(pid int, number int, args [6]uint64) string {
+	var path string
+	switch {
+	case number == unix.SYS_MMAP && args[2]&unix.PROT_EXEC != 0 && args[3]&unix.MAP_ANONYMOUS == 0 && int32(args[4]) >= 0:
+		path, _ = os.Readlink(fmt.Sprintf("/proc/%d/fd/%d", pid, int32(args[4])))
+	case number == unix.SYS_EXECVE:
+		path = tracePath(pid, args, -1, 0)
+	case number == unix.SYS_EXECVEAT:
+		path = tracePath(pid, args, 0, 1)
+		if args[4]&unix.AT_EMPTY_PATH != 0 && readString(pid, args[1]) == "" {
+			path, _ = os.Readlink(fmt.Sprintf("/proc/%d/fd/%d", pid, int32(args[0])))
+		}
+	}
+	if path == "" {
+		return ""
+	}
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	return path
+}
+
+// recordCode files a program an initializing process runs or a file mapped
+// executable, in any phase.
+func recordCode(paths *FilePaths, pid int, name string, args [6]uint64) {
+	path := codeTarget(pid, int(map[string]uint64{"mmap": unix.SYS_MMAP, "execve": unix.SYS_EXECVE, "execveat": unix.SYS_EXECVEAT}[name]), args)
+	if info, err := os.Stat(path); path != "" && err == nil && info.Mode().IsRegular() {
+		paths.loadCode(path)
+	}
+}
+
+func (paths *FilePaths) loadCode(path string) {
+	paths.load(path)
+	if paths.code == nil {
+		paths.code = map[string]bool{}
+	}
+	paths.code[path] = true
 }
 
 // LandlockPathCalls join the runtime allowlist when Landlock confines paths:
@@ -110,11 +217,18 @@ func recordPath(paths *FilePaths, pid, tgid int, name string, args [6]uint64, ru
 		flags := args[op.path+1]
 		write = flags&(unix.O_WRONLY|unix.O_RDWR|unix.O_CREAT|unix.O_TRUNC) != 0
 	}
-	if !write && !runtime {
-		return // init reads (libraries, configuration) are not needed while serving
-	}
 	path := tracePath(pid, args, op.dirfd, op.path)
 	if path == "" {
+		return
+	}
+	if !write && !runtime { // init reads (libraries, configuration) are not needed while serving
+		// a missing file is no loaded code: redis looks for dump.rdb in its working directory
+		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+			paths.load(path)
+		}
+		if dir, ok := initReadDir(path); ok {
+			paths.InitRead = insertSortedString(paths.InitRead, dir)
+		}
 		return
 	}
 	for _, own := range []int{tgid, pid} { // the rule is opened inside the tracee, where /proc/self is itself
@@ -133,6 +247,20 @@ func recordPath(paths *FilePaths, pid, tgid int, name string, args [6]uint64, ru
 	}
 }
 
+// initReadDir is where an initialization read is granted. /proc as a whole:
+// a rule on /proc/self would cover only the process that opened it, not the
+// helpers it forks later, and every process in the container is the
+// program's. /sys files one by one, never their directories.
+func initReadDir(path string) (string, bool) {
+	switch {
+	case path == "/proc" || strings.HasPrefix(path, "/proc/"):
+		return "/proc", true
+	case strings.HasPrefix(path, "/sys/"):
+		return path, true
+	}
+	return ruleDir(path, false)
+}
+
 // recordExec files the program an execve or execveat runs.
 func recordExec(paths *FilePaths, pid int, name string, args [6]uint64) {
 	dirfd, index := -1, 0
@@ -143,6 +271,13 @@ func recordExec(paths *FilePaths, pid int, name string, args [6]uint64) {
 	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() { // not a failed PATH lookup
 		paths.Exec = insertSortedString(paths.Exec, path)
 	}
+}
+
+func (paths *FilePaths) load(path string) {
+	if paths.loaded == nil {
+		paths.loaded = map[string]bool{}
+	}
+	paths.loaded[path] = true
 }
 
 // tracePath reads a path argument and makes it absolute; "" if unreadable.
@@ -192,7 +327,7 @@ func readString(pid int, address uint64) string {
 	for len(out) < 4096 {
 		at := address + uint64(len(out))
 		chunk = chunk[:min(256, 4096-at%4096)]
-		n, err := unix.PtracePeekData(pid, uintptr(at), chunk)
+		n, err := readMemory(pid, at, chunk) // no ptrace stop needed: the supervisor reads too
 		if err != nil || n == 0 {
 			return ""
 		}
@@ -212,5 +347,5 @@ func recordWorkingDir(paths *FilePaths, pid int) {
 	if err != nil || dir == "/" || strings.HasPrefix(dir, "/proc") || strings.HasPrefix(dir, "/sys") || strings.HasPrefix(dir, "/dev") {
 		return
 	}
-	paths.Write = insertSortedString(paths.Write, filepath.Clean(dir))
+	paths.cwds = insertSortedString(paths.cwds, filepath.Clean(dir))
 }

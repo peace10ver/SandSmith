@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -260,6 +261,9 @@ func (s *session) syscallStop(pid int, t *task) error {
 			// under the exec lock, not under the runtime allowlist
 			recordExec(s.trace.Paths, pid, name, info.Arguments)
 		}
+		if name == "execve" || name == "execveat" || name == "mmap" {
+			recordCode(s.trace.Paths, pid, name, info.Arguments)
+		}
 		s.addEvent(phase, number, name, s.frames(pid, t, info))
 		recordPath(s.trace.Paths, pid, t.tgid, name, info.Arguments, inRuntime)
 		if inRuntime && !s.cwdRecorded[t.tgid] {
@@ -267,7 +271,12 @@ func (s *session) syscallStop(pid int, t *task) error {
 			recordWorkingDir(s.trace.Paths, pid)
 		}
 		if name == "socket" && inRuntime {
-			s.trace.RuntimeSocketFamilies = insertSorted(s.trace.RuntimeSocketFamilies, int(int32(info.Arguments[0])))
+			kind := SocketKindOf(info.Arguments)
+			s.trace.RuntimeSocketFamilies = insertSorted(s.trace.RuntimeSocketFamilies, kind.Family)
+			if !slices.Contains(s.trace.RuntimeSockets, kind) {
+				s.trace.RuntimeSockets = append(s.trace.RuntimeSockets, kind)
+				slices.SortFunc(s.trace.RuntimeSockets, CompareSocketKinds)
+			}
 		}
 		if name == "bind" || name == "connect" {
 			port, ok := inetPort(pid, info.Arguments[1], info.Arguments[2])
@@ -581,6 +590,8 @@ func Record(ctx context.Context, options Options) (*Trace, error) {
 		return nil, err
 	}
 	complete = true
+	trace.Paths.loadCode(trace.BinaryPath) // the first exec is the launcher's, before tracing
+	trace.Paths.finish()
 	trace.DurationSec = time.Since(start).Seconds()
 	trace.Processes, trace.Tasks = len(s.processes), len(s.seenTasks)
 	s.symbolizer.explain(trace.Events)

@@ -139,8 +139,16 @@ func CPolicy(policy *DockerProfile) string {
 	out.WriteString("/* SandSmith generated libseccomp policy. */\n#include <seccomp.h>\n#include <errno.h>\n\n#ifndef SCMP_ACT_KILL_PROCESS\n#define SCMP_ACT_KILL_PROCESS SCMP_ACT_KILL\n#endif\n\nint sandsmith_apply_seccomp(void) {\n    scmp_filter_ctx ctx = seccomp_init(SCMP_ACT_KILL_PROCESS);\n    if (ctx == NULL) return -ENOMEM;\n    int rc = 0;\n")
 	for _, rule := range policy.Syscalls {
 		for _, name := range rule.Names {
-			if len(rule.Args) == 1 { // socket(family) equality, the only condition the exporter emits
-				fmt.Fprintf(&out, "    if ((rc = seccomp_rule_add(ctx, SCMP_ACT_ALLOW, SCMP_SYS(%s), 1, SCMP_A%d(SCMP_CMP_EQ, %d))) < 0) goto done;\n", name, rule.Args[0].Index, rule.Args[0].Value)
+			if len(rule.Args) > 0 { // socket(family[, type[, protocol]]), the only conditions the exporter emits
+				conditions := []string{}
+				for _, arg := range rule.Args {
+					if arg.Op == "SCMP_CMP_MASKED_EQ" {
+						conditions = append(conditions, fmt.Sprintf("SCMP_A%d(SCMP_CMP_MASKED_EQ, %d, %d)", arg.Index, arg.Value, arg.ValueTwo))
+					} else {
+						conditions = append(conditions, fmt.Sprintf("SCMP_A%d(SCMP_CMP_EQ, %d)", arg.Index, arg.Value))
+					}
+				}
+				fmt.Fprintf(&out, "    if ((rc = seccomp_rule_add(ctx, SCMP_ACT_ALLOW, SCMP_SYS(%s), %d, %s)) < 0) goto done;\n", name, len(conditions), strings.Join(conditions, ", "))
 				continue
 			}
 			fmt.Fprintf(&out, "    if ((rc = seccomp_rule_add(ctx, SCMP_ACT_ALLOW, SCMP_SYS(%s), 0)) < 0) goto done;\n", name)
@@ -152,9 +160,9 @@ func CPolicy(policy *DockerProfile) string {
 
 // ReadRuntime accepts the generated simple allowlist JSON, including the old
 // Python exporter's optional comments. Reject conditional or non-allow rules.
-// It also returns the socket address families when socket() is allowed only
+// It also returns the socket kinds when socket() is allowed only
 // conditionally (nil when socket is unconditional or absent).
-func ReadRuntime(data []byte, architecture string) ([]int, []int, error) {
+func ReadRuntime(data []byte, architecture string) ([]int, []recorder.SocketKind, error) {
 	var policy struct {
 		DefaultAction   string   `json:"defaultAction"`
 		DefaultErrnoRet *int     `json:"defaultErrnoRet"`
@@ -188,14 +196,14 @@ func ReadRuntime(data []byte, architecture string) ([]int, []int, error) {
 		return nil, nil, err
 	}
 	seen := map[int]bool{}
-	families, unconditionalSocket := []int{}, false
+	kinds, unconditionalSocket := []recorder.SocketKind{}, false
 	for _, rule := range policy.Syscalls {
 		if len(rule.Args) > 0 {
-			arg := rule.Args[0]
-			if len(rule.Args) != 1 || len(rule.Names) != 1 || rule.Names[0] != "socket" || arg.Index != 0 || arg.Op != "SCMP_CMP_EQ" || arg.Value > math.MaxInt32 {
-				return nil, nil, errors.New("runtime policy supports conditions only as socket(family) equality")
+			kind, ok := socketCondition(rule.Names, rule.Args)
+			if !ok {
+				return nil, nil, errors.New("runtime policy supports conditions only as socket(family) equality, optionally with a masked type")
 			}
-			families = append(families, int(arg.Value))
+			kinds = append(kinds, kind)
 		} else if slices.Contains(rule.Names, "socket") {
 			unconditionalSocket = true
 		}
@@ -218,11 +226,37 @@ func ReadRuntime(data []byte, architecture string) ([]int, []int, error) {
 		ids = append(ids, id)
 	}
 	sort.Ints(ids)
-	if unconditionalSocket || len(families) == 0 {
+	if unconditionalSocket || len(kinds) == 0 {
 		return ids, nil, nil
 	}
-	sort.Ints(families)
-	return ids, slices.Compact(families), nil
+	slices.SortFunc(kinds, recorder.CompareSocketKinds)
+	return ids, slices.Compact(kinds), nil
+}
+
+// socketCondition reads a socket rule's arguments: family equality, then
+// optionally the type under SocketTypeMask, then optionally protocol equality.
+func socketCondition(names []string, args []ruleArg) (recorder.SocketKind, bool) {
+	family := args[0]
+	if len(names) != 1 || names[0] != "socket" || len(args) > 3 || family.Index != 0 || family.Op != "SCMP_CMP_EQ" || family.Value > math.MaxInt32 {
+		return recorder.SocketKind{}, false
+	}
+	kind := recorder.SocketKind{Family: int(family.Value), Type: -1, Protocol: -1}
+	if len(args) >= 2 {
+		typ := args[1]
+		if typ.Index != 1 || typ.Op != "SCMP_CMP_MASKED_EQ" || typ.Value != recorder.SocketTypeMask || typ.ValueTwo > recorder.SocketTypeMask {
+			return recorder.SocketKind{}, false
+		}
+		kind.Type = int(typ.ValueTwo)
+	}
+	if len(args) == 3 {
+		protocol := args[2]
+		if protocol.Index != 2 || protocol.Op != "SCMP_CMP_EQ" || protocol.Value > math.MaxInt32 {
+			return recorder.SocketKind{}, false
+		}
+		kind.Protocol = int(protocol.Value)
+		kind = recorder.SocketKindOf([6]uint64{uint64(kind.Family), uint64(kind.Type), uint64(kind.Protocol)})
+	}
+	return kind, true
 }
 
 // ReadLandlock returns the TCP ports and directories a runtime profile limits

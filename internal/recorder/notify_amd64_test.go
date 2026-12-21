@@ -16,8 +16,8 @@ import (
 
 func TestSupervisorDecide(t *testing.T) {
 	sv := &supervisor{
-		allowed:  map[int]bool{unix.SYS_MMAP: true, unix.SYS_CLONE: true, unix.SYS_SOCKET: true, unix.SYS_READ: true},
-		families: map[int]bool{unix.AF_INET: true},
+		allowed: map[int]bool{unix.SYS_MMAP: true, unix.SYS_CLONE: true, unix.SYS_SOCKET: true, unix.SYS_READ: true, unix.SYS_RENAMEAT2: true},
+		sockets: []SocketKind{{unix.AF_INET, unix.SOCK_STREAM, 0}, {unix.AF_INET6, -1, -1}},
 	}
 	for _, tc := range []struct {
 		name    string
@@ -33,9 +33,16 @@ func TestSupervisorDecide(t *testing.T) {
 		{"mprotect executable outside allowlist", true, unix.SYS_MPROTECT, [6]uint64{2: unix.PROT_EXEC}, denyExecutableMemory},
 		{"thread", true, unix.SYS_CLONE, [6]uint64{unix.CLONE_THREAD | unix.CLONE_VM}, allowCall},
 		{"process", true, unix.SYS_CLONE, [6]uint64{uint64(unix.SIGCHLD)}, checkCaller},
-		{"recorded family", true, unix.SYS_SOCKET, [6]uint64{unix.AF_INET}, allowCall},
-		{"other family", true, unix.SYS_SOCKET, [6]uint64{unix.AF_UNIX}, checkCaller},
+		{"recorded kind", true, unix.SYS_SOCKET, [6]uint64{unix.AF_INET, unix.SOCK_STREAM | unix.SOCK_NONBLOCK | unix.SOCK_CLOEXEC}, allowCall},
+		{"recorded kind, protocol named", true, unix.SYS_SOCKET, [6]uint64{unix.AF_INET, unix.SOCK_STREAM, unix.IPPROTO_TCP}, allowCall},
+		{"recorded family, other type", true, unix.SYS_SOCKET, [6]uint64{unix.AF_INET, unix.SOCK_DGRAM}, checkCaller},
+		{"SCTP behind SOCK_STREAM", true, unix.SYS_SOCKET, [6]uint64{unix.AF_INET, unix.SOCK_STREAM, unix.IPPROTO_SCTP}, checkCaller},
+		{"MPTCP behind SOCK_STREAM", true, unix.SYS_SOCKET, [6]uint64{unix.AF_INET, unix.SOCK_STREAM, 262}, checkCaller},
+		{"family recorded without a type", true, unix.SYS_SOCKET, [6]uint64{unix.AF_INET6, unix.SOCK_DGRAM}, allowCall},
+		{"other family", true, unix.SYS_SOCKET, [6]uint64{unix.AF_UNIX, unix.SOCK_STREAM}, checkCaller},
 		{"outside allowlist", true, unix.SYS_EXECVE, [6]uint64{}, checkCaller},
+		{"rename", true, unix.SYS_RENAMEAT2, [6]uint64{4: unix.RENAME_NOREPLACE}, allowCall},
+		{"rename creating a whiteout", true, unix.SYS_RENAMEAT2, [6]uint64{4: unix.RENAME_WHITEOUT}, checkCaller},
 	} {
 		if got := sv.decide(tc.runtime, tc.number, tc.args); got != tc.want {
 			t.Errorf("%s: decide = %d, want %d", tc.name, got, tc.want)
@@ -144,5 +151,26 @@ func TestWritableCode(t *testing.T) {
 		"7f0000000000-7f0000001000 rw-s 00000000 00:05 77 /dev/zero (deleted)\n"
 	if writableCode(jvm) != 1 || writableCode(beam) != 1 || writableCode(plain) != 0 {
 		t.Fatalf("writableCode = %d %d %d", writableCode(jvm), writableCode(beam), writableCode(plain))
+	}
+}
+
+func TestOpenWriteDirs(t *testing.T) {
+	logs, config := t.TempDir(), t.TempDir()
+	log, err := os.OpenFile(filepath.Join(logs, "access.log"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+	if err := os.WriteFile(filepath.Join(config, "app.conf"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	conf, err := os.Open(filepath.Join(config, "app.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conf.Close()
+	dirs := openWriteDirs(os.Getpid())
+	if !slices.Contains(dirs, logs) || slices.Contains(dirs, config) {
+		t.Fatalf("open write dirs %v: want %s (log open for writing), not %s (read only)", dirs, logs, config)
 	}
 }

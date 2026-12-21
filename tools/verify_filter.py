@@ -23,6 +23,7 @@ EPERM = 0x00050001
 NOTIFY = 0x7FC00000  # SECCOMP_RET_USER_NOTIF: the supervisor decides
 KILL = 0x80000000
 FIONREAD = 0x541B
+RENAME_WHITEOUT = 4  # overlayfs whiteout, missed by Landlock (CVE-2026-89560)
 
 DANGEROUS = (
     "execve", "execveat", "memfd_create", "socket", "connect", "ptrace",
@@ -39,8 +40,9 @@ def evaluate(program, words):
     if len(instructions) > 4096:
         raise ValueError("filter exceeds Linux cBPF instruction limit")
 
+    # The accumulator is a loaded seccomp_data word, ANDed with mask (None: no AND).
     @functools.lru_cache(maxsize=None)
-    def visit(pc, offset):
+    def visit(pc, offset, mask=None):
         if not 0 <= pc < len(instructions):
             raise ValueError(f"jump outside filter at instruction {pc}")
         code, jt, jf, constant = instructions[pc]
@@ -50,15 +52,25 @@ def evaluate(program, words):
             return visit(pc + 1, constant)
         if code == 0x06:  # RET K
             return z3.BitVecVal(constant, 32)
+        if code == 0x54 and offset is not None:  # ALU AND K
+            return visit(pc + 1, offset, constant if mask is None else mask & constant)
         if code not in (0x15, 0x45) or offset is None:
             raise ValueError(f"unsupported instruction {code:#x} at {pc}")
-        accumulator = words[offset]
+        accumulator = words[offset] if mask is None else words[offset] & mask
         condition = (accumulator == constant if code == 0x15
                      else (accumulator & constant) != 0)
-        return z3.If(condition, visit(pc + 1 + jt, offset),
-                     visit(pc + 1 + jf, offset))
+        return z3.If(condition, visit(pc + 1 + jt, offset, mask),
+                     visit(pc + 1 + jf, offset, mask))
 
     return visit(0, None)
+
+
+def protocols(kind):
+    """Protocol arguments a kind admits: an inet type's default (TCP, UDP) also as 0."""
+    default = {1: 6, 2: 17}.get(kind["type"])  # SOCK_STREAM: TCP, SOCK_DGRAM: UDP
+    if kind["protocol"] == 0 and kind["family"] in (2, 10) and default:
+        return [0, default]
+    return [kind["protocol"]]
 
 
 def verify(data):
@@ -79,8 +91,8 @@ def verify(data):
     native = architecture == ARCH_X86_64
     exec_memory = (args[2] & 4) != 0
     new_process = (args[0] & 0x10000) == 0  # CLONE_THREAD absent
-    families = data.get("socket_families") or []
-    guarded = {"mmap", "mprotect", "clone", "clone3"} | ({"socket"} if families else set())
+    sockets = data.get("sockets") or []  # [{family, type, protocol}], -1: any value
+    guarded = {"mmap", "mprotect", "clone", "clone3", "renameat2"} | ({"socket"} if sockets else set())
     ordinary = allowed - {ids[name] for name in guarded} - notify
     allow_value = z3.BitVecVal(ALLOW, 32)
     rest_value = z3.BitVecVal(NOTIFY, 32)
@@ -91,9 +103,17 @@ def verify(data):
     fork_filter = data.get("fork_filter")  # forks pass here; the injected filter denies serving ones
     if ids["clone"] in allowed:
         expected = z3.If(number == ids["clone"], allow_value if fork_filter else z3.If(new_process, rest_value, allow_value), expected)
-    family_ok = z3.Or([z3.Extract(31, 0, args[0]) == f for f in families]) if families else z3.BoolVal(False)
-    if families and ids["socket"] in allowed:
+    socket_type = z3.Extract(31, 0, args[1]) & 0xF  # without SOCK_NONBLOCK, SOCK_CLOEXEC
+    family_ok = z3.Or([z3.And(z3.Extract(31, 0, args[0]) == k["family"],
+                              z3.BoolVal(True) if k["type"] < 0 else socket_type == k["type"],
+                              z3.BoolVal(True) if k["protocol"] < 0 else
+                              z3.Or([z3.Extract(31, 0, args[2]) == p for p in protocols(k)]))
+                       for k in sockets]) if sockets else z3.BoolVal(False)
+    if sockets and ids["socket"] in allowed:
         expected = z3.If(number == ids["socket"], z3.If(family_ok, allow_value, rest_value), expected)
+    whiteout = (z3.Extract(31, 0, args[4]) & RENAME_WHITEOUT) != 0
+    if ids["renameat2"] in allowed and ids["renameat2"] not in notify:
+        expected = z3.If(number == ids["renameat2"], z3.If(whiteout, rest_value, allow_value), expected)
     fionread = z3.Extract(31, 0, args[1]) == FIONREAD  # kernel reads cmd as unsigned int
     expected = z3.If(z3.And(number == ids["ioctl"], fionread), allow_value, expected)
     expected = z3.If(number == ids["clone3"], ENOSYS, expected)
@@ -134,13 +154,17 @@ def verify(data):
     for number_value in sorted(notify):
         prove(f"syscall {number_value} always reaches the supervisor",
               z3.And(native, number == number_value, actual != NOTIFY))
+    if ids["renameat2"] in allowed:
+        prove("renameat2 with RENAME_WHITEOUT cannot pass directly",
+              z3.And(native, number == ids["renameat2"], whiteout, actual != NOTIFY))
     if ids["ioctl"] not in allowed:
         prove("ioctl other than FIONREAD cannot pass directly",
               z3.And(native, number == ids["ioctl"], z3.Not(fionread), actual != NOTIFY))
     for name in DANGEROUS:
         if ids[name] in allowed and ids[name] not in notify:
-            if name == "socket" and families:
-                prove(f"socket outside recorded families {families} cannot pass directly",
+            if name == "socket" and sockets:
+                kinds = [(k["family"], k["type"], k["protocol"]) for k in sockets]
+                prove(f"socket outside recorded (family, type, protocol) {kinds} cannot pass directly",
                       z3.And(native, number == ids[name], z3.Not(family_ok), actual != NOTIFY))
             else:
                 print(f"NOTE {name} is allowed by the recorded profile; covered by full equivalence only")

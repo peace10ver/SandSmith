@@ -2,6 +2,7 @@
 package recorder
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"slices"
@@ -23,9 +24,9 @@ type Options struct {
 	// AllowFrom maps a function to the syscalls outside RuntimeSyscalls that
 	// calls made within it may still use (rare features such as redis BGSAVE).
 	AllowFrom map[string][]string
-	// SocketFamilies, when set, limits a runtime-allowed socket() to these
-	// address families (those the serving phase was recorded using).
-	SocketFamilies []int
+	// Sockets, when set, limits a runtime-allowed socket() to these kinds
+	// (those the serving phase was recorded using).
+	Sockets []SocketKind
 	// LandlockNet, when set, limits TCP bind and connect to these ports for the whole run.
 	LandlockNet *NetPorts
 	// LandlockPaths, when set, confines runtime processes to these directories
@@ -88,6 +89,8 @@ type Trace struct {
 	rawMaps              map[mapping]bool
 	// RuntimeSocketFamilies are the address families socket() used in the serving phase.
 	RuntimeSocketFamilies []int `json:"runtime_socket_families,omitempty"`
+	// RuntimeSockets are the family and type pairs behind them (absent in older traces).
+	RuntimeSockets []SocketKind `json:"runtime_sockets,omitempty"`
 	// NetPorts are the IPv4/IPv6 ports passed to bind and connect in any phase
 	// (nil in traces recorded before they were collected).
 	NetPorts *NetPorts `json:"net_ports,omitempty"`
@@ -140,6 +143,66 @@ type NetPorts struct {
 	// ephemeral range: such ports change every run, so it is left unlimited.
 	BindAny    bool `json:"bind_any,omitempty"`
 	ConnectAny bool `json:"connect_any,omitempty"`
+}
+
+// SocketKind is what socket() creates: an address family, a type (the
+// argument's low four bits, without SOCK_NONBLOCK and SOCK_CLOEXEC) and a
+// protocol. -1 admits any value, for profiles recorded before types and
+// protocols were. Landlock's network rules cover only TCP, so a TCP client's
+// AF_INET must admit neither UDP nor SCTP or MPTCP behind SOCK_STREAM.
+type SocketKind struct {
+	Family   int `json:"family"`
+	Type     int `json:"type"`
+	Protocol int `json:"protocol"`
+}
+
+// SocketTypeMask selects the type from socket()'s second argument.
+const SocketTypeMask = 0xf
+
+// Linux values (this file builds on every platform).
+const (
+	afInet, afInet6, sockStream, sockDgram, ipprotoTCP, ipprotoUDP = 2, 10, 1, 2, 6, 17
+)
+
+// SocketKindOf reads socket()'s arguments. An inet protocol named explicitly
+// as the type's default (TCP for SOCK_STREAM, UDP for SOCK_DGRAM) is filed as 0.
+func SocketKindOf(args [6]uint64) SocketKind {
+	kind := SocketKind{int(int32(args[0])), int(args[1] & SocketTypeMask), int(int32(args[2]))}
+	return kind.normal()
+}
+
+func (k SocketKind) normal() SocketKind {
+	if (k.Family == afInet || k.Family == afInet6) && k.Protocol == k.defaultProtocol() {
+		k.Protocol = 0
+	}
+	return k
+}
+
+func (k SocketKind) defaultProtocol() int {
+	switch k.Type {
+	case sockStream:
+		return ipprotoTCP
+	case sockDgram:
+		return ipprotoUDP
+	}
+	return -1
+}
+
+// Protocols are the protocol arguments a normalized kind admits.
+func (k SocketKind) Protocols() []int {
+	if k.Protocol == 0 && (k.Family == afInet || k.Family == afInet6) && k.defaultProtocol() > 0 {
+		return []int{0, k.defaultProtocol()}
+	}
+	return []int{k.Protocol}
+}
+
+// Allows reports whether a socket() of kind made (from SocketKindOf) fits k.
+func (k SocketKind) Allows(made SocketKind) bool {
+	return k.Family == made.Family && (k.Type < 0 || k.Type == made.Type) && (k.Protocol < 0 || k.Protocol == made.Protocol)
+}
+
+func CompareSocketKinds(a, b SocketKind) int {
+	return cmp.Or(a.Family-b.Family, a.Type-b.Type, a.Protocol-b.Protocol)
 }
 
 func insertSorted(values []int, value int) []int {

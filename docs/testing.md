@@ -2,6 +2,10 @@
 
 2026-12-20，在 Linux 7.0 x86-64 上以 Docker 執行。最新的完整結果是下面的「v0.8.1：18 支程式三輪」；之後各節是更早版本的紀錄（基準 `output/bench-v3/`、SandSmith `output/bench-v4/`、SPO `output/bench-spoc-v4/`），這些原始輸出已從本機清掉，數字保留作為歷史紀錄。指標的詳細定義見 [`bench/README.md`](../bench/README.md)。
 
+## v0.8.7：自我攻擊與 CVE 調查找到的 5 個洞
+
+2026-12-21。改動見 [security-tests.md](security-tests.md) 的「v0.8.7 又找到、修好的 5 個」：socket 加上 type 與 protocol、工作目錄是程式碼目錄時不給寫、資料目錄不能放程式碼（`write_code`）、初始化中的程序也限制檔案（`init_read`），以及 `renameat2(RENAME_WHITEOUT)`（CVE-2026-89560）。18 支程式用最終版重新錄製、測試一輪（`output/repeat-v87dev/`、`output/holdout-v87dev/`）：標準功能誤擋 6/126、外部探針 176/180、程序內攻擊 462/476、extended suite 誤擋 4/46，36 個版本逐項和 v0.8.6 相同；7 個 CVE exploit 全擋（`output/cve/v87dev/`）。`bench/bypass/` 十二項全過（v0.8.6 失敗 4 項）。中途的兩個誤擋在定版前修好：redis 的 BGSAVE（初始化時找不存在的 `dump.rdb`，工作目錄被誤判成程式碼目錄）、nginx extended suite 的 USR1／HUP（master 重開設定裡 log 的位置）。
+
 ## v0.8.6：fork 改由 kernel 判斷
 
 2026-12-21。服務中程序的 fork 改由切換時注入的 kernel filter 拒絕，初始化中程序的 fork 不再經過 launcher（見 [security-tests.md](security-tests.md) 的 EINTR 一條）。18 支程式重新錄製、測試一輪（`output/repeat-v86dev/`、`output/holdout-v86dev/`）：標準功能誤擋 6/126、外部探針 176/180，36 個版本的程序內攻擊結果和 v0.8.5 逐項相同（`clone` 攻擊仍擋下，改由 kernel 回 EPERM）；`bench/bypass/` 六項全過；Z3 驗證基底 filter 與 fork filter。gunicorn 5 分鐘壓測：1,906 rps（unconfined 1,954）、5,727 次 worker 重生、壓完 0 失敗。

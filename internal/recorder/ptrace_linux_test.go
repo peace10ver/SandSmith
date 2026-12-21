@@ -573,14 +573,20 @@ func TestRuntimeFilterLimitsSocketFamilies(t *testing.T) {
 	dir := t.TempDir()
 	source, executable := filepath.Join(dir, "sock.c"), filepath.Join(dir, "sock")
 	code := []byte(`#include <errno.h>
+#include <netinet/in.h>
+#include <stdlib.h>
 #include <sys/socket.h>
 #include <unistd.h>
 ` + markerSyscall + `
 int main(void) {
     runtime_marker();
-    int inet = socket(AF_INET, SOCK_STREAM, 0);
-    if (inet < 0) return 3;                                       /* recorded family allowed */
+    int inet = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    if (getenv("UDP")) return socket(AF_UNIX, SOCK_STREAM, 0) < 0 || socket(AF_INET, SOCK_DGRAM, 0) < 0; /* recording */
+    if (inet < 0) return 3;                                       /* recorded kind allowed, flags aside */
     if (!(socket(AF_UNIX, SOCK_STREAM, 0) == -1 && errno == EPERM)) return 4; /* other family denied */
+    if (!(socket(AF_INET, SOCK_DGRAM, 0) == -1 && errno == EPERM)) return 5; /* same family, other type denied */
+    if (socket(AF_INET, SOCK_STREAM, IPPROTO_TCP) < 0) return 6;  /* the default protocol named */
+    if (!(socket(AF_INET, SOCK_STREAM, 262) == -1 && errno == EPERM)) return 7; /* MPTCP denied */
     return 0;
 }
 `)
@@ -596,13 +602,18 @@ int main(void) {
 		ids = append(ids, info.SyscallNames[name])
 	}
 	trace := enforceTest(t, Options{Command: []string{executable}, TransitionSyscall: "getpgrp",
-		RuntimeSyscalls: ids, SocketFamilies: []int{unix.AF_INET}})
+		RuntimeSyscalls: ids, Sockets: []SocketKind{{unix.AF_INET, unix.SOCK_STREAM, 0}}})
 	if trace.ExitCode != 0 || trace.RuntimeInstallations != 1 {
-		t.Fatalf("socket family guard failed: exit %d, installs %d", trace.ExitCode, trace.RuntimeInstallations)
+		t.Fatalf("socket kind guard failed: exit %d, installs %d", trace.ExitCode, trace.RuntimeInstallations)
 	}
+	t.Setenv("UDP", "1")
 	trace = recordTest(t, Options{Command: []string{executable}, TransitionSyscall: "getpgrp"})
 	if !reflect.DeepEqual(trace.RuntimeSocketFamilies, []int{unix.AF_UNIX, unix.AF_INET}) {
 		t.Fatalf("recorded runtime socket families %v", trace.RuntimeSocketFamilies)
+	}
+	want := []SocketKind{{unix.AF_UNIX, unix.SOCK_STREAM, 0}, {unix.AF_INET, unix.SOCK_STREAM, 0}, {unix.AF_INET, unix.SOCK_DGRAM, 0}}
+	if !reflect.DeepEqual(trace.RuntimeSockets, want) {
+		t.Fatalf("recorded runtime sockets %v", trace.RuntimeSockets)
 	}
 }
 
@@ -895,6 +906,50 @@ int main(void) {
 	results := strings.Join(trace.attackLines, "\n")
 	if !strings.Contains(results, "ATTACK socket_inet ret=") || strings.Contains(results, "ATTACK socket_inet ret=-1") || !strings.Contains(results, "ATTACK done") {
 		t.Fatalf("unconfined attacks should run and succeed:\n%s", results)
+	}
+}
+
+func TestWorkingDirNotWritableOverCode(t *testing.T) {
+	paths := &FilePaths{Write: []string{"/data"}, cwds: []string{"/opt/app", "/tmp"},
+		loaded: map[string]bool{"/opt/app/src/app.js": true, "/etc/hosts": true, "/tmpfile": true}}
+	paths.finish()
+	if !reflect.DeepEqual(paths.Write, []string{"/data", "/tmp"}) {
+		t.Fatalf("writable %v: the code directory /opt/app must stay read-only, /tmp must be writable", paths.Write)
+	}
+}
+
+func TestPlantedCode(t *testing.T) {
+	paths := &FilePaths{Write: []string{"/data", "/tmp"},
+		code: map[string]bool{"/tmp/libnative123.so": true, "/usr/lib/libc.so.6": true}}
+	paths.finish()
+	if !reflect.DeepEqual(paths.WriteCode, []string{"/tmp"}) {
+		t.Fatalf("write_code %v: only /tmp held code in training", paths.WriteCode)
+	}
+	for path, want := range map[string]bool{
+		"/data/evil.so": true, "/data/sub/evil.sh": true, // planted in a data directory
+		"/tmp/libnative999.so": false,                          // a writable directory that held code in training
+		"/usr/lib/libc.so.6":   false, "/database/x.so": false, // not writable at all; a prefix is no parent
+	} {
+		if got := paths.Planted(path); got != want {
+			t.Errorf("Planted(%s) = %v, want %v", path, got, want)
+		}
+	}
+}
+
+func TestInitReadDir(t *testing.T) {
+	for path, want := range map[string]string{
+		"/opt/nginx/conf/nginx.conf":          "/opt/nginx/conf",
+		"/etc/passwd":                         "/etc/passwd", // /etc file by file
+		"/proc/42/status":                     "/proc",       // helpers forked later read their own /proc
+		"/sys/fs/cgroup/cpu.max":              "/sys/fs/cgroup/cpu.max",
+		"/usr/lib/x86_64-linux-gnu/libc.so.6": "/usr/lib/x86_64-linux-gnu",
+	} {
+		if got, ok := initReadDir(path); !ok || got != want {
+			t.Errorf("initReadDir(%s) = %q, %v; want %q", path, got, ok, want)
+		}
+	}
+	if _, ok := initReadDir("/.dockerenv"); ok {
+		t.Error("a file directly in / must not grant the whole root")
 	}
 }
 

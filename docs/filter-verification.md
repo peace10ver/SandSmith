@@ -34,13 +34,15 @@ filter 只有兩種結果：直接放行（ALLOW），或交給 launcher（`SECC
 - `mmap`、`mprotect` 帶 PROT_EXEC 不能直接通過（NOTIFY；launcher 對 serving 程序一律拒絕）。
 - `clone` 缺少 CLONE_THREAD（建立新程序）：預設情況下基底 filter 直接放行，初始化中的程序 fork 時就不必等 launcher（等待中收到 signal 會讓 fork 回 EINTR）；程序開始服務時，launcher 在注入 Landlock 的同時注入 fork filter，Z3 證明它對缺少 CLONE_THREAD 的 clone 一律回 EPERM，其他一律交給下層。有 `--allow-from` 函式列出 clone 時（Redis 的 BGSAVE），launcher 要看呼叫鏈，改回「不能直接通過」（`--allow-from-clone`）。
 - `execve`、`execveat` 與切換 syscall 即使在白名單內也一律 NOTIFY：launcher 要看到每個程序跨過切換點，helper 的 exec 也要等 launcher 拿到 listener。
-- runtime profile 限制 socket family 時，family 不在清單內的 `socket` 不能直接通過；這時 socket 從下一項的危險清單移出，改由這條性質檢查。
+- runtime profile 限制 socket 種類時，(family, type, protocol) 不符合任何錄到的種類的 `socket` 不能直接通過；這時 socket 從下一項的危險清單移出，改由這條性質檢查。type 取第二個參數的低 4 位元（BPF 的 `ALU AND`，v0.8.7 起直譯器支援）；inet 預設 protocol 的 0 與 6／17 都算。
 - 有 Landlock 路徑規則的 profile，`tools/filter-bpf` 會和 launcher 一樣加入 `recorder.LandlockPathCalls`，驗證的是實際安裝的白名單；路徑本身由 Landlock 判斷，不在 Z3 模型內。
 - 14 個危險 syscall（execve、execveat、memfd_create、socket、connect、ptrace、process_vm_readv、mount、unshare、setns、bpf、keyctl、io_uring_setup、setuid）不在白名單時一律 NOTIFY。
 
 2026-12-20 以 `output/bench-layers-v3/` 十個 runtime profile 驗證兩種模式，20 次皆通過全部 20 個性質。將 `execve` 加入 Redis 5.0.7 的 runtime profile 進行反例測試，Z3 找到 syscall 59 的反例，工具以狀態 1 結束。詳細輸出位於 `output/filter-verification/`。
 
 驗證涵蓋實際的 runtime BPF 指令及其 return action。NOTIFY 之後 launcher 的 phase 與呼叫鏈判斷、kernel BPF 驗證器、外層 OCI filter、路徑與資料權限，需由其他測試或分析處理。尤其 `--allow-from` 的最終放行結果取決於 launcher 的呼叫堆疊與函式清單。
+
+2026-12-21 加入 socket type、protocol 後（v0.8.7）：etcd 3.5.14 只有 family 的舊 profile、只加 type 的版本、加上 type 與 protocol 的版本，三種都通過。反例測試：filter 不檢查 type 卻宣稱只放行 TCP 時，Z3 找到 `socket(AF_INET, 0, …)`；不檢查 protocol 時找到 protocol 4（IPPROTO_IPIP）。
 
 2026-12-20 加入 FIONREAD 規則後，以 `output/bench-layers-v4/` 十個 runtime profile 重新驗證兩種模式，20 次皆通過。
 
