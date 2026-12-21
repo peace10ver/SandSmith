@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
+  "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="202.896pt" height="202.896pt" viewBox="0 0 202.896 202.896" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ <metadata>
+  <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+   <cc:Work>
+    <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
+    <dc:date>2026-12-21T11:38:09.701021</dc:date>
+    <dc:format>image/svg+xml</dc:format>
+    <dc:creator>
+     <cc:Agent>
+      <dc:title>Matplotlib v3.10.8, https://matplotlib.org/</dc:title>
+     </cc:Agent>
+    </dc:creator>
+   </cc:Work>
+  </rdf:RDF>
+ </metadata>
+ <defs>
+  <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
+ </defs>
+ <g id="figure_1">
+  <g id="patch_1">
+   <path d="M 0 202.896 
+L 202.896 202.896 
+L 202.896 -0 
+L 0 -0 
+L 0 202.896 
+z
+" style="fill: none"/>
+  </g>
+  <g id="axes_1">
+   <g id="patch_2">
+    <path d="M 101.448 191.208 
+C 125.25263 191.208 148.085489 181.75032 164.917905 164.917905 
+C 181.75032 148.085489 191.208 125.25263 191.208 101.448 
+C 191.208 77.64337 181.75032 54.810511 164.917905 37.978095 
+C 148.085489 21.14568 125.25263 11.688 101.448 11.688 
+C 77.64337 11.688 54.810511 21.14568 37.978095 37.978095 
+C 21.14568 54.810511 11.688 77.64337 11.688 101.448 
+C 11.688 125.25263 21.14568 148.085489 37.978095 164.917905 
+C 54.810511 181.75032 77.64337 191.208 101.448 191.208 
+z
+" clip-path="url(#p73f9fc8f68)" style="fill: #e3efff"/>
+   </g>
+   <g id="patch_3">
+    <path d="M 101.448 191.208 
+C 116.206871 191.208 130.363243 185.344238 140.799341 174.908141 
+C 151.235438 164.472043 157.0992 150.315671 157.0992 135.5568 
+C 157.0992 120.797929 151.235438 106.641557 140.799341 96.205459 
+C 130.363243 85.769362 116.206871 79.9056 101.448 79.9056 
+C 86.689129 79.9056 72.532757 85.769362 62.096659 96.205459 
+C 51.660562 106.641557 45.7968 120.797929 45.7968 135.5568 
+C 45.7968 150.315671 51.660562 164.472043 62.096659 174.908141 
+C 72.532757 185.344238 86.689129 191.208 101.448 191.208 
+z
+" clip-path="url(#p73f9fc8f68)" style="fill: #a9cdf7"/>
+   </g>
+   <g id="patch_4">
+    <path d="M 101.448 191.208 
+C 108.113296 191.208 114.506497 188.55985 119.219573 183.846773 
+C 123.93265 179.133697 126.5808 172.740496 126.5808 166.0752 
+C 126.5808 159.409904 123.93265 153.016703 119.219573 148.303627 
+C 114.506497 143.59055 108.113296 140.9424 101.448 140.9424 
+C 94.782704 140.9424 88.389503 143.59055 83.676427 148.303627 
+C 78.96335 153.016703 76.3152 159.409904 76.3152 166.0752 
+C 76.3152 172.740496 78.96335 179.133697 83.676427 183.846773 
+C 88.389503 188.55985 94.782704 191.208 101.448 191.208 
+z
+" clip-path="url(#p73f9fc8f68)" style="fill: #257de0"/>
+   </g>
+   <g id="text_1">
+    <text style="font-weight: 700; font-size: 13px; font-family: 'Times New Roman', 'Liberation Serif', serif; text-anchor: middle; fill: #191919" x="101.448" y="36.8208" transform="rotate(-0 101.448 36.8208)">TAM  $3.06B → $9.42B</text>
+   </g>
+   <g id="text_2">
+    <text style="font-size: 10px; font-family: 'Times New Roman', 'Liberation Serif', serif; text-anchor: middle; fill: #666666" x="101.448" y="51.1824" transform="rotate(-0 101.448 51.1824)">container security, 2025 → 2031</text>
+   </g>
+   <g id="text_3">
+    <text style="font-weight: 700; font-size: 13px; font-family: 'Times New Roman', 'Liberation Serif', serif; text-anchor: middle; fill: #191919" x="101.448" y="103.2432" transform="rotate(-0 101.448 103.2432)">SAM  $0.49B → $1.77B</text>
+   </g>
+   <g id="text_4">
+    <text style="font-size: 10px; font-family: 'Times New Roman', 'Liberation Serif', serif; text-anchor: middle; fill: #191919" x="101.448" y="116.7072" transform="rotate(-0 101.448 116.7072)">Kubernetes runtime security</text>
+   </g>
+   <g id="text_5">
+    <text style="font-weight: 700; font-size: 13px; font-family: 'Times New Roman', 'Liberation Serif', serif; text-anchor: middle; fill: #ffffff" x="101.448" y="164.28" transform="rotate(-0 101.448 164.28)">SOM</text>
+   </g>
+   <g id="text_6">
+    <text style="font-size: 10px; font-family: 'Times New Roman', 'Liberation Serif', serif; text-anchor: middle; fill: #ffffff" x="101.448" y="176.8464" transform="rotate(-0 101.448 176.8464)">$0.42M/yr</text>
+   </g>
+  </g>
+ </g>
+ <defs>
+  <clipPath id="p73f9fc8f68">
+   <rect x="7.2" y="7.2" width="188.496" height="188.496"/>
+  </clipPath>
+ </defs>
+</svg>
