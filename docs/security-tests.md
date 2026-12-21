@@ -6,7 +6,7 @@
 
 ## 真實漏洞
 
-`bench/cve.py` 用和 benchmark 相同的方式啟動服務（同樣的映像、訓練、規則），訓練 5 次後送出 exploit。只有不設防時打得進去的案例才算；啟動失敗或出錯不算擋下。
+`bench/cve.py` 用和 benchmark 相同的方式啟動服務（同樣的映像、訓練、規則），訓練 5 次後送出 exploit。只有不設防時打得進去的案例才算；啟動失敗或出錯不算擋下。下表是 v0.8.6（`output/cve/v86/`），和 v0.8.3 的結果相同。
 
 | 漏洞 | 攻擊 | 不設防 | Docker 預設 | SPO | Kubescape | SandSmith |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -18,16 +18,16 @@
 | PostgreSQL 16.4／16.5 | `COPY ... FROM PROGRAM 'id'`（CVE-2019-9193，有爭議） | 打穿 | 打穿 | 擋下 | 擋下 | 擋下 |
 
 - **只有 SandSmith 擋得住讀檔類攻擊。** seccomp 只看 syscall 名稱，服務本來就要 `openat`，所以 Docker、SPO、Kubescape 都擋不住讀 `/etc/passwd`。SandSmith 的 Landlock 在服務期間只放行錄到的路徑。
-- **RCE 類三家都擋下**（Docker 預設除外），因為服務本身在訓練時沒有用到建立程序或 Unix socket 的 syscall。SandSmith 在 Apache 擋下的是 worker 連 cgid daemon 的 `socket(AF_UNIX)`，在 PostgreSQL 擋下 `pipe2`、`kill`。
-- **縱深防禦**：redis 的 exploit 照公開 PoC 用完整路徑 `dlopen` liblua，被 Landlock 擋下（不能開檔）。改用只有 soname 的 `liblua5.1.so.0`，glibc 直接沿用已載入的函式庫、不開檔，繞過 Landlock；但 `io.popen` 需要的 `pipe2` 仍被 seccomp 擋下。
+- **RCE 類三家都擋下**（Docker 預設除外），因為服務本身在訓練時沒有用到建立程序或 Unix socket 的 syscall。SandSmith 在 Apache 擋下的是 worker 連 cgid daemon 的 `socket(AF_UNIX)`；在 PostgreSQL 擋下的是 `COPY ... FROM PROGRAM` 的 fork（v0.8.6 起由 kernel 的 fork filter 回 EPERM，所以 log 只看得到之後的 `kill`、`prlimit64`）。
+- **縱深防禦**：redis 的 exploit 照公開 PoC 用完整路徑 `dlopen` liblua，被 Landlock 擋下（不能開檔）。改用只有 soname 的 `liblua5.1.so.0`，glibc 直接沿用已載入的函式庫、不開檔，繞過 Landlock；但 `io.popen` 的 fork 仍被擋下：redis 的 `--allow-from` 列了 clone（BGSAVE），fork 由 launcher 看呼叫鏈，這次不是從 `rdbSaveBackground` 來，拒絕。v0.8.3 擋在更早的 `pipe2`，v0.8.4 起 `pipe2` 在 RuntimeBase。
 - **這些 RCE 能擋，前提是服務正常時不執行程式。** 18 支程式服務期間都沒有 `execve`。CGI 網站、呼叫 ImageMagick／git／ffmpeg 的服務、開了 `archive_command` 的 PostgreSQL 會在訓練時錄到 `execve`，這時 SandSmith 也擋不住「執行指令」這一步，只剩 Landlock 和網路規則限制後果。
-- SPO 的 apache-cve／redis-cve 規則是在其他實驗同時執行時錄的（spoc 用程式名稱過濾，可能多錄到 syscall，只會讓規則更寬），之後要在空閒時重錄。其他錄製都在單獨執行時完成。
+- SPO 的 apache-cve／redis-cve 規則原本是在其他實驗同時執行時錄的（spoc 用程式名稱過濾，可能多錄到 syscall）。2026-12-21 在機器空閒時重錄（`output/rerun-scripts/spoc-record-cve.sh`，舊錄製留在 `*.old-*`），syscall 清單和舊的完全相同，結果不受影響。
 
 重現：
 
 ```bash
 python3 bench/cve.py --target apache-cve --target redis-cve --target postgres \
-  --layers 'output/cve-v83/r1/layers/{target}/{version}' --go-recorder output/sandsmith-v83 --output output/cve/v83
+  --layers 'output/cve-v86/r1/layers/{target}/{version}' --go-recorder output/sandsmith-v86 --output output/cve/v86
 ```
 
 `apache-cve`、`redis-cve` 兩個 target 的映像在 `bench/apache-cve/`、`bench/redis-cve/`；Apache 用公開重現文章的設定（根目錄沒有 deny、啟用 mod_cgid），benchmark 的 workload 本身不用 CGI。
