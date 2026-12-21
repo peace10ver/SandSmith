@@ -327,7 +327,7 @@ digraph G {
 :::
 
 ## PoC · Results
-### 18 real services: ~3× the attacks blocked, fewer features broken than SPO / Kubescape
+### 18 real services, same run: ~3× the attacks blocked
 
 <!--
 （約 1 分 10 秒）
@@ -335,7 +335,7 @@ Demo 是單一程式，接著用大規模實驗驗證。
 
 我們挑了 18 支真實的開源服務，像 nginx、redis、postgres、etcd、envoy，每支兩個版本，共 36 個版本。其中 6 支是規則都定好之後才第一次測，避免我們針對它們調整。每種方法都只用 50 次正常請求錄製，接著用三種測試：第一，126 項錄製時沒跑過的功能，看會不會誤擋正常功能；第二，180 次從外部發動的攻擊；第三，17 種直接在服務程序內部發出的攻擊 syscall，模擬已經被 RCE、也就是遠端執行程式碼之後的情況。五種方法在同一場、同樣的容器設定下跑。
 
-結果看三張圖：外部攻擊，競品擋 19% 到 39%，SandSmith 擋 97.8%；程序內攻擊，競品最高 53%，SandSmith 93.3%，大約三倍。誤擋方面，v0.8.3 是 12.7%，主要來自 JIT 類服務；修正後 v0.8.7 降到 4.76%，低於 SPO 和 Kubescape。補充一點：Kubescape 學習時用了約 19,000 次請求，條件對它比較有利，SandSmith 仍然勝出。
+結果看三張圖：外部攻擊，競品擋 19% 到 39%，SandSmith 擋 97.8%；程序內攻擊，競品最高 53%，SandSmith 93.3%，大約三倍。誤擋方面，SandSmith 是 12.7%，和 SPO 的 11.9% 相近，主要來自 JIT 類服務。補充一點：Kubescape 學習時用了約 19,000 次請求，條件對它比較有利，SandSmith 仍然勝出。
 -->
 
 <!-- _layout: middle -->
@@ -345,7 +345,7 @@ Demo 是單一程式，接著用大規模實驗驗證。
 - **Setup**: 18 services × 2 versions (nginx, redis, postgres, etcd, envoy …), 6 held out until rules were frozen; 50 training requests; then **126 unseen feature tests, 180 attack probes, 17 in-process attack syscalls**; same image, fresh container, UID 65534, all caps dropped.
 - Kubescape learned from ~19,000 requests (vs 50): the comparison favours it, and SandSmith still wins.
 
-[Data: docs/testing.md (output/compare18). Competitor rules are unchanged after v0.8.3, so their numbers carry over.]{.faint}
+[Data: docs/testing.md (output/compare18), SandSmith v0.8.3, all five methods in the same run.]{.faint}
 
 ## PoC · Results
 ### Real exploits and real upgrade incidents

@@ -65,15 +65,15 @@ ax.set_xticks([])
 ax.set_ylabel("allowed syscalls")
 save(fig, "privilege")
 
-# 2. Same-run comparison, 18 apps / 36 versions. docs/testing.md v0.8.3 and v0.8.4-v0.8.6.
-methods = ["Docker default", "SPO", "Kubescape-raw", "Kubescape-OCI", "SandSmith v0.8.3", "SandSmith v0.8.7"]
-hl = {"SandSmith v0.8.3", "SandSmith v0.8.7"}
-fig, axes = plt.subplots(1, 3, figsize=(9.6, 2.6), sharey=True)
-hbars(axes[0], methods, [20.00, 31.11, 38.89, 19.44, 97.78, 97.78],
+# 2. Same-run comparison, 18 apps / 36 versions, v0.8.3. docs/testing.md.
+methods = ["Docker default", "SPO", "Kubescape-raw", "Kubescape-OCI", "SandSmith"]
+hl = {"SandSmith"}
+fig, axes = plt.subplots(1, 3, figsize=(9.6, 2.3), sharey=True)
+hbars(axes[0], methods, [20.00, 31.11, 38.89, 19.44, 97.78],
       "External attack probes blocked ↑", hl=hl)
-hbars(axes[1], methods, [31.58, 34.04, 52.63, 31.58, 93.33, None],
-      "In-process attacks blocked ↑", hl=hl, note="not re-run on the common set")
-hbars(axes[2], methods, [0.0, 11.90, 15.87, 15.87, 12.70, 4.76],
+hbars(axes[1], methods, [31.58, 34.04, 52.63, 31.58, 93.33],
+      "In-process attacks blocked ↑", hl=hl)
+hbars(axes[2], methods, [0.0, 11.90, 15.87, 15.87, 12.70],
       "Held-out features broken ↓", fmt="{:.2f}%", hl=hl, xmax=20)
 fig.subplots_adjust(wspace=0.08)
 save(fig, "compare")
