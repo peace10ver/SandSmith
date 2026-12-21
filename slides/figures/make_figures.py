@@ -15,7 +15,7 @@ BLUE, GRAY, LIGHT, INK, INK2 = "#257de0", "#a3a3a3", "#d4d4d4", "#191919", "#666
 plt.rcParams.update({
     "svg.fonttype": "none",  # keep text as text: the deck's Times renders it
     "font.family": "serif", "font.serif": ["Times New Roman", "Liberation Serif"],
-    "font.size": 10, "text.color": INK, "axes.labelcolor": INK2,
+    "font.size": 12, "text.color": INK, "axes.labelcolor": INK2,
     "xtick.color": INK2, "ytick.color": INK2, "axes.edgecolor": LIGHT,
     "axes.spines.top": False, "axes.spines.right": False,
 })
@@ -32,35 +32,35 @@ def hbars(ax, labels, values, title, fmt="{:.1f}%", hl=None, xmax=100, note=None
     ys = range(len(labels))[::-1]
     for y, lab, v in zip(ys, labels, values):
         if v is None:
-            ax.text(1, y, note or "n/a", va="center", color=INK2, fontsize=8, style="italic")
+            ax.text(1, y, note or "n/a", va="center", color=INK2, fontsize=10, style="italic")
             continue
         ax.barh(y, v, height=0.62, color=BLUE if lab in hl else GRAY)
-        ax.text(v + xmax * 0.02, y, fmt.format(v), va="center", fontsize=9,
+        ax.text(v + xmax * 0.02, y, fmt.format(v), va="center", fontsize=13,
                 fontweight="bold" if lab in hl else "normal")
     ax.set_yticks(list(ys), labels)
     ax.set_xlim(0, xmax * 1.18)
     ax.set_xticks([])
     ax.spines["bottom"].set_visible(False)
     ax.tick_params(axis="y", length=0)
-    ax.set_title(title, fontsize=10, loc="left", color=INK)
+    ax.set_title(title, fontsize=12, loc="left", color=INK)
 
 
 # 1. Allowed syscalls over a service's life. docs/testing.md, dev set (5 apps), whitelist sizes.
-fig, ax = plt.subplots(figsize=(6.4, 2.9))
+fig, ax = plt.subplots(figsize=(4.6, 3.0))  # labels sit inside the plot so it fills a half-width column
 t = [0, 4, 4, 10]
 ax.plot([0, 10], [426, 426], color=GRAY, lw=2)
 ax.plot([0, 10], [100, 100], color=GRAY, lw=2, ls=(0, (4, 2)))
 ax.plot(t, [145, 145, 55, 55], color=BLUE, lw=2.5)
 ax.axvline(4, color=INK2, lw=0.8, ls=":")
-ax.text(4.08, 300, "transition:\nfirst accept4()", fontsize=8, color=INK2, va="center")
-ax.text(10.1, 426, "Docker RuntimeDefault  426", va="center", fontsize=9)
-ax.text(10.1, 100, "SPO / Kubescape  ~100", va="center", fontsize=9)
-ax.text(10.1, 55, "SandSmith  ~55", va="center", fontsize=9, color=BLUE, fontweight="bold")
-ax.text(2, 168, "container layer ~145", ha="center", fontsize=8, color=BLUE)
-ax.text(2, -55, "STARTUP\nload libs, read config, bind, fork", ha="center", fontsize=8, color=INK2)
-ax.text(7, -55, "SERVING (almost all uptime)\nhandle requests only", ha="center", fontsize=8, color=INK2)
+ax.text(4.12, 300, "transition:\nfirst accept4()", fontsize=10, color=INK2, va="center")
+ax.text(0.15, 440, "Docker RuntimeDefault: 426", fontsize=12)
+ax.text(9.85, 112, "SPO / Kubescape: ~100", fontsize=12, ha="right")
+ax.text(9.85, 22, "SandSmith serving: ~55", fontsize=12, ha="right", color=BLUE, fontweight="bold")
+ax.text(0.15, 158, "startup: ~145", fontsize=11, color=BLUE)
+ax.text(2, -70, "STARTUP\nlibs, config, bind, fork", ha="center", fontsize=10, color=INK2)
+ax.text(7, -70, "SERVING\nalmost all uptime", ha="center", fontsize=10, color=INK2)
 ax.set_xlim(0, 10)
-ax.set_ylim(0, 460)
+ax.set_ylim(0, 480)
 ax.set_xticks([])
 ax.set_ylabel("allowed syscalls")
 save(fig, "privilege")
@@ -101,12 +101,12 @@ save(fig, "throughput")
 fig, ax = plt.subplots(figsize=(4.6, 3.4))
 for r, c, y in [(1.0, "#e3efff", 0), (0.62, "#a9cdf7", -0.38), (0.28, BLUE, -0.72)]:
     ax.add_patch(Circle((0, y), r, color=c, lw=0))
-ax.text(0, 0.72, r"TAM  \$3.06B → \$9.42B", ha="center", fontsize=11, fontweight="bold")
-ax.text(0, 0.56, "container security, 2025 → 2031", ha="center", fontsize=8, color=INK2)
-ax.text(0, -0.02, r"SAM  \$0.49B → \$1.77B", ha="center", fontsize=11, fontweight="bold")
-ax.text(0, -0.17, "Kubernetes runtime security", ha="center", fontsize=8, color=INK)
-ax.text(0, -0.70, "SOM", ha="center", fontsize=11, fontweight="bold", color="white")
-ax.text(0, -0.84, r"~\$18M", ha="center", fontsize=9, color="white")
+ax.text(0, 0.72, r"TAM  \$3.06B → \$9.42B", ha="center", fontsize=13, fontweight="bold")
+ax.text(0, 0.56, "container security, 2025 → 2031", ha="center", fontsize=10, color=INK2)
+ax.text(0, -0.02, r"SAM  \$0.49B → \$1.77B", ha="center", fontsize=13, fontweight="bold")
+ax.text(0, -0.17, "Kubernetes runtime security", ha="center", fontsize=10, color=INK)
+ax.text(0, -0.70, "SOM", ha="center", fontsize=13, fontweight="bold", color="white")
+ax.text(0, -0.84, r"~\$18M", ha="center", fontsize=13, color="white")
 ax.set_xlim(-1.05, 1.05)
 ax.set_ylim(-1.05, 1.05)
 ax.set_aspect("equal")

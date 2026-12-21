@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8" standalone="no"?>
 <!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
   "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
-<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="514.911512pt" height="196.125467pt" viewBox="0 0 514.911512 196.125467" xmlns="http://www.w3.org/2000/svg" version="1.1">
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="310.99625pt" height="207.132813pt" viewBox="0 0 310.99625 207.132813" xmlns="http://www.w3.org/2000/svg" version="1.1">
  <metadata>
   <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
    <cc:Work>
     <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
-    <dc:date>2026-12-21T10:59:35.416120</dc:date>
+    <dc:date>2026-12-21T11:25:14.341043</dc:date>
     <dc:format>image/svg+xml</dc:format>
     <dc:creator>
      <cc:Agent>
@@ -21,21 +21,21 @@
  </defs>
  <g id="figure_1">
   <g id="patch_1">
-   <path d="M 0 196.125467 
-L 514.911513 196.125467 
-L 514.911513 0 
+   <path d="M 0 207.132813 
+L 310.99625 207.132813 
+L 310.99625 0 
 L 0 0 
-L 0 196.125467 
+L 0 207.132813 
 z
 " style="fill: none"/>
   </g>
   <g id="axes_1">
    <g id="patch_2">
-    <path d="M 42.296875 167.976 
-L 399.416875 167.976 
-L 399.416875 7.2 
-L 42.296875 7.2 
-L 42.296875 167.976 
+    <path d="M 47.11625 173.52 
+L 303.79625 173.52 
+L 303.79625 7.2 
+L 47.11625 7.2 
+L 47.11625 173.52 
 z
 " style="fill: none"/>
    </g>
@@ -44,123 +44,123 @@ z
     <g id="ytick_1">
      <g id="line2d_1">
       <defs>
-       <path id="mde15ccfa7c" d="M 0 0 
+       <path id="m0f28dab5f3" d="M 0 0 
 L -3.5 0 
 " style="stroke: #666666; stroke-width: 0.8"/>
       </defs>
       <g>
-       <use xlink:href="#mde15ccfa7c" x="42.296875" y="167.976" style="fill: #666666; stroke: #666666; stroke-width: 0.8"/>
+       <use xlink:href="#m0f28dab5f3" x="47.11625" y="173.52" style="fill: #666666; stroke: #666666; stroke-width: 0.8"/>
       </g>
      </g>
      <g id="text_1">
-      <text style="font-size: 10px; font-family: 'Times New Roman', 'Liberation Serif', serif; text-anchor: end; fill: #666666" x="35.296875" y="171.445531" transform="rotate(-0 35.296875 171.445531)">0</text>
+      <text style="font-size: 12px; font-family: 'Times New Roman', 'Liberation Serif', serif; text-anchor: end; fill: #666666" x="40.11625" y="177.683438" transform="rotate(-0 40.11625 177.683438)">0</text>
      </g>
     </g>
     <g id="ytick_2">
      <g id="line2d_2">
       <g>
-       <use xlink:href="#mde15ccfa7c" x="42.296875" y="133.024696" style="fill: #666666; stroke: #666666; stroke-width: 0.8"/>
+       <use xlink:href="#m0f28dab5f3" x="47.11625" y="138.87" style="fill: #666666; stroke: #666666; stroke-width: 0.8"/>
       </g>
      </g>
      <g id="text_2">
-      <text style="font-size: 10px; font-family: 'Times New Roman', 'Liberation Serif', serif; text-anchor: end; fill: #666666" x="35.296875" y="136.494227" transform="rotate(-0 35.296875 136.494227)">100</text>
+      <text style="font-size: 12px; font-family: 'Times New Roman', 'Liberation Serif', serif; text-anchor: end; fill: #666666" x="40.11625" y="143.033438" transform="rotate(-0 40.11625 143.033438)">100</text>
      </g>
     </g>
     <g id="ytick_3">
      <g id="line2d_3">
       <g>
-       <use xlink:href="#mde15ccfa7c" x="42.296875" y="98.073391" style="fill: #666666; stroke: #666666; stroke-width: 0.8"/>
+       <use xlink:href="#m0f28dab5f3" x="47.11625" y="104.22" style="fill: #666666; stroke: #666666; stroke-width: 0.8"/>
       </g>
      </g>
      <g id="text_3">
-      <text style="font-size: 10px; font-family: 'Times New Roman', 'Liberation Serif', serif; text-anchor: end; fill: #666666" x="35.296875" y="101.542923" transform="rotate(-0 35.296875 101.542923)">200</text>
+      <text style="font-size: 12px; font-family: 'Times New Roman', 'Liberation Serif', serif; text-anchor: end; fill: #666666" x="40.11625" y="108.383438" transform="rotate(-0 40.11625 108.383438)">200</text>
      </g>
     </g>
     <g id="ytick_4">
      <g id="line2d_4">
       <g>
-       <use xlink:href="#mde15ccfa7c" x="42.296875" y="63.122087" style="fill: #666666; stroke: #666666; stroke-width: 0.8"/>
+       <use xlink:href="#m0f28dab5f3" x="47.11625" y="69.57" style="fill: #666666; stroke: #666666; stroke-width: 0.8"/>
       </g>
      </g>
      <g id="text_4">
-      <text style="font-size: 10px; font-family: 'Times New Roman', 'Liberation Serif', serif; text-anchor: end; fill: #666666" x="35.296875" y="66.591618" transform="rotate(-0 35.296875 66.591618)">300</text>
+      <text style="font-size: 12px; font-family: 'Times New Roman', 'Liberation Serif', serif; text-anchor: end; fill: #666666" x="40.11625" y="73.733438" transform="rotate(-0 40.11625 73.733438)">300</text>
      </g>
     </g>
     <g id="ytick_5">
      <g id="line2d_5">
       <g>
-       <use xlink:href="#mde15ccfa7c" x="42.296875" y="28.170783" style="fill: #666666; stroke: #666666; stroke-width: 0.8"/>
+       <use xlink:href="#m0f28dab5f3" x="47.11625" y="34.92" style="fill: #666666; stroke: #666666; stroke-width: 0.8"/>
       </g>
      </g>
      <g id="text_5">
-      <text style="font-size: 10px; font-family: 'Times New Roman', 'Liberation Serif', serif; text-anchor: end; fill: #666666" x="35.296875" y="31.640314" transform="rotate(-0 35.296875 31.640314)">400</text>
+      <text style="font-size: 12px; font-family: 'Times New Roman', 'Liberation Serif', serif; text-anchor: end; fill: #666666" x="40.11625" y="39.083438" transform="rotate(-0 40.11625 39.083438)">400</text>
      </g>
     </g>
     <g id="text_6">
-     <text style="font-size: 10px; font-family: 'Times New Roman', 'Liberation Serif', serif; text-anchor: middle; fill: #666666" x="14.139063" y="87.588" transform="rotate(-90 14.139063 87.588)">allowed syscalls</text>
+     <text style="font-size: 12px; font-family: 'Times New Roman', 'Liberation Serif', serif; text-anchor: middle; fill: #666666" x="15.526875" y="90.36" transform="rotate(-90 15.526875 90.36)">allowed syscalls</text>
     </g>
    </g>
    <g id="line2d_6">
-    <path d="M 42.296875 19.083443 
-L 399.416875 19.083443 
-" clip-path="url(#pb9b581279b)" style="fill: none; stroke: #a3a3a3; stroke-width: 2; stroke-linecap: square"/>
+    <path d="M 47.11625 25.911 
+L 303.79625 25.911 
+" clip-path="url(#p931b5f2f03)" style="fill: none; stroke: #a3a3a3; stroke-width: 2; stroke-linecap: square"/>
    </g>
    <g id="line2d_7">
-    <path d="M 42.296875 133.024696 
-L 399.416875 133.024696 
-" clip-path="url(#pb9b581279b)" style="fill: none; stroke-dasharray: 8,4; stroke-dashoffset: 0; stroke: #a3a3a3; stroke-width: 2"/>
+    <path d="M 47.11625 138.87 
+L 303.79625 138.87 
+" clip-path="url(#p931b5f2f03)" style="fill: none; stroke-dasharray: 8,4; stroke-dashoffset: 0; stroke: #a3a3a3; stroke-width: 2"/>
    </g>
    <g id="line2d_8">
-    <path d="M 42.296875 117.296609 
-L 185.144875 117.296609 
-L 185.144875 148.752783 
-L 399.416875 148.752783 
-" clip-path="url(#pb9b581279b)" style="fill: none; stroke: #257de0; stroke-width: 2.5; stroke-linecap: square"/>
+    <path d="M 47.11625 123.2775 
+L 149.78825 123.2775 
+L 149.78825 154.4625 
+L 303.79625 154.4625 
+" clip-path="url(#p931b5f2f03)" style="fill: none; stroke: #257de0; stroke-width: 2.5; stroke-linecap: square"/>
    </g>
    <g id="line2d_9">
-    <path d="M 185.144875 167.976 
-L 185.144875 7.2 
-" clip-path="url(#pb9b581279b)" style="fill: none; stroke-dasharray: 0.8,1.32; stroke-dashoffset: 0; stroke: #666666; stroke-width: 0.8"/>
+    <path d="M 149.78825 173.52 
+L 149.78825 7.2 
+" clip-path="url(#p931b5f2f03)" style="fill: none; stroke-dasharray: 0.8,1.32; stroke-dashoffset: 0; stroke: #666666; stroke-width: 0.8"/>
    </g>
    <g id="patch_3">
-    <path d="M 42.296875 167.976 
-L 42.296875 7.2 
+    <path d="M 47.11625 173.52 
+L 47.11625 7.2 
 " style="fill: none; stroke: #d4d4d4; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
    </g>
    <g id="patch_4">
-    <path d="M 42.296875 167.976 
-L 399.416875 167.976 
+    <path d="M 47.11625 173.52 
+L 303.79625 173.52 
 " style="fill: none; stroke: #d4d4d4; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
    </g>
    <g id="text_7">
-    <text style="font-size: 8px; font-family: 'Times New Roman', 'Liberation Serif', serif; fill: #666666" transform="translate(188.001835 60.814462)">transition:</text>
-    <text style="font-size: 8px; font-family: 'Times New Roman', 'Liberation Serif', serif; fill: #666666" transform="translate(188.001835 69.277212)">first accept4()</text>
+    <text style="font-size: 10px; font-family: 'Times New Roman', 'Liberation Serif', serif; fill: #666666" transform="translate(152.86841 66.685469)">transition:</text>
+    <text style="font-size: 10px; font-family: 'Times New Roman', 'Liberation Serif', serif; fill: #666666" transform="translate(152.86841 77.263906)">first accept4()</text>
    </g>
    <g id="text_8">
-    <text style="font-size: 9px; font-family: 'Times New Roman', 'Liberation Serif', serif; text-anchor: start; fill: #191919" x="402.988075" y="21.247662" transform="rotate(-0 402.988075 21.247662)">Docker RuntimeDefault  426</text>
+    <text style="font-size: 12px; font-family: 'Times New Roman', 'Liberation Serif', serif; text-anchor: start; fill: #191919" x="50.96645" y="21.06" transform="rotate(-0 50.96645 21.06)">Docker RuntimeDefault: 426</text>
    </g>
    <g id="text_9">
-    <text style="font-size: 9px; font-family: 'Times New Roman', 'Liberation Serif', serif; text-anchor: start; fill: #191919" x="402.988075" y="135.188914" transform="rotate(-0 402.988075 135.188914)">SPO / Kubescape  ~100</text>
+    <text style="font-size: 12px; font-family: 'Times New Roman', 'Liberation Serif', serif; text-anchor: end; fill: #191919" x="299.94605" y="134.712" transform="rotate(-0 299.94605 134.712)">SPO / Kubescape: ~100</text>
    </g>
    <g id="text_10">
-    <text style="font-weight: 700; font-size: 9px; font-family: 'Times New Roman', 'Liberation Serif', serif; text-anchor: start; fill: #257de0" x="402.988075" y="150.917001" transform="rotate(-0 402.988075 150.917001)">SandSmith  ~55</text>
+    <text style="font-weight: 700; font-size: 12px; font-family: 'Times New Roman', 'Liberation Serif', serif; text-anchor: end; fill: #257de0" x="299.94605" y="165.897" transform="rotate(-0 299.94605 165.897)">SandSmith serving: ~55</text>
    </g>
    <g id="text_11">
-    <text style="font-size: 8px; font-family: 'Times New Roman', 'Liberation Serif', serif; text-anchor: middle; fill: #257de0" x="113.720875" y="109.257809" transform="rotate(-0 113.720875 109.257809)">container layer ~145</text>
+    <text style="font-size: 11px; font-family: 'Times New Roman', 'Liberation Serif', serif; text-anchor: start; fill: #257de0" x="50.96645" y="118.773" transform="rotate(-0 50.96645 118.773)">startup: ~145</text>
    </g>
    <g id="text_12">
-    <text style="font-size: 8px; font-family: 'Times New Roman', 'Liberation Serif', serif; fill: #666666" transform="translate(96.50025 178.736467)">STARTUP</text>
-    <text style="font-size: 8px; font-family: 'Times New Roman', 'Liberation Serif', serif; fill: #666666" transform="translate(62.17775 187.199217)">load libs, read config, bind, fork</text>
+    <text style="font-size: 10px; font-family: 'Times New Roman', 'Liberation Serif', serif; fill: #666666" transform="translate(76.926469 187.196563)">STARTUP</text>
+    <text style="font-size: 10px; font-family: 'Times New Roman', 'Liberation Serif', serif; fill: #666666" transform="translate(53.735844 197.775)">libs, config, bind, fork</text>
    </g>
    <g id="text_13">
-    <text style="font-size: 8px; font-family: 'Times New Roman', 'Liberation Serif', serif; fill: #666666" transform="translate(243.829625 178.833967)">SERVING (almost all uptime)</text>
-    <text style="font-size: 8px; font-family: 'Times New Roman', 'Liberation Serif', serif; fill: #666666" transform="translate(259.399 187.199217)">handle requests only</text>
+    <text style="font-size: 10px; font-family: 'Times New Roman', 'Liberation Serif', serif; fill: #666666" transform="translate(205.525063 187.318438)">SERVING</text>
+    <text style="font-size: 10px; font-family: 'Times New Roman', 'Liberation Serif', serif; fill: #666666" transform="translate(192.075063 197.775)">almost all uptime</text>
    </g>
   </g>
  </g>
  <defs>
-  <clipPath id="pb9b581279b">
-   <rect x="42.296875" y="7.2" width="357.12" height="160.776"/>
+  <clipPath id="p931b5f2f03">
+   <rect x="47.11625" y="7.2" width="256.68" height="166.32"/>
   </clipPath>
  </defs>
 </svg>

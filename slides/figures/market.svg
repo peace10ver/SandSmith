@@ -6,7 +6,7 @@
   <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
    <cc:Work>
     <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
-    <dc:date>2026-12-21T10:59:37.085210</dc:date>
+    <dc:date>2026-12-21T11:25:16.072640</dc:date>
     <dc:format>image/svg+xml</dc:format>
     <dc:creator>
      <cc:Agent>
@@ -41,7 +41,7 @@ C 21.14568 54.810511 11.688 77.64337 11.688 101.448
 C 11.688 125.25263 21.14568 148.085489 37.978095 164.917905 
 C 54.810511 181.75032 77.64337 191.208 101.448 191.208 
 z
-" clip-path="url(#pd6fb081821)" style="fill: #e3efff"/>
+" clip-path="url(#pf515bce571)" style="fill: #e3efff"/>
    </g>
    <g id="patch_3">
     <path d="M 101.448 191.208 
@@ -54,7 +54,7 @@ C 51.660562 106.641557 45.7968 120.797929 45.7968 135.5568
 C 45.7968 150.315671 51.660562 164.472043 62.096659 174.908141 
 C 72.532757 185.344238 86.689129 191.208 101.448 191.208 
 z
-" clip-path="url(#pd6fb081821)" style="fill: #a9cdf7"/>
+" clip-path="url(#pf515bce571)" style="fill: #a9cdf7"/>
    </g>
    <g id="patch_4">
     <path d="M 101.448 191.208 
@@ -67,30 +67,30 @@ C 78.96335 153.016703 76.3152 159.409904 76.3152 166.0752
 C 76.3152 172.740496 78.96335 179.133697 83.676427 183.846773 
 C 88.389503 188.55985 94.782704 191.208 101.448 191.208 
 z
-" clip-path="url(#pd6fb081821)" style="fill: #257de0"/>
+" clip-path="url(#pf515bce571)" style="fill: #257de0"/>
    </g>
    <g id="text_1">
-    <text style="font-weight: 700; font-size: 11px; font-family: 'Times New Roman', 'Liberation Serif', serif; text-anchor: middle; fill: #191919" x="101.448" y="36.8208" transform="rotate(-0 101.448 36.8208)">TAM  $3.06B → $9.42B</text>
+    <text style="font-weight: 700; font-size: 13px; font-family: 'Times New Roman', 'Liberation Serif', serif; text-anchor: middle; fill: #191919" x="101.448" y="36.8208" transform="rotate(-0 101.448 36.8208)">TAM  $3.06B → $9.42B</text>
    </g>
    <g id="text_2">
-    <text style="font-size: 8px; font-family: 'Times New Roman', 'Liberation Serif', serif; text-anchor: middle; fill: #666666" x="101.448" y="51.1824" transform="rotate(-0 101.448 51.1824)">container security, 2025 → 2031</text>
+    <text style="font-size: 10px; font-family: 'Times New Roman', 'Liberation Serif', serif; text-anchor: middle; fill: #666666" x="101.448" y="51.1824" transform="rotate(-0 101.448 51.1824)">container security, 2025 → 2031</text>
    </g>
    <g id="text_3">
-    <text style="font-weight: 700; font-size: 11px; font-family: 'Times New Roman', 'Liberation Serif', serif; text-anchor: middle; fill: #191919" x="101.448" y="103.2432" transform="rotate(-0 101.448 103.2432)">SAM  $0.49B → $1.77B</text>
+    <text style="font-weight: 700; font-size: 13px; font-family: 'Times New Roman', 'Liberation Serif', serif; text-anchor: middle; fill: #191919" x="101.448" y="103.2432" transform="rotate(-0 101.448 103.2432)">SAM  $0.49B → $1.77B</text>
    </g>
    <g id="text_4">
-    <text style="font-size: 8px; font-family: 'Times New Roman', 'Liberation Serif', serif; text-anchor: middle; fill: #191919" x="101.448" y="116.7072" transform="rotate(-0 101.448 116.7072)">Kubernetes runtime security</text>
+    <text style="font-size: 10px; font-family: 'Times New Roman', 'Liberation Serif', serif; text-anchor: middle; fill: #191919" x="101.448" y="116.7072" transform="rotate(-0 101.448 116.7072)">Kubernetes runtime security</text>
    </g>
    <g id="text_5">
-    <text style="font-weight: 700; font-size: 11px; font-family: 'Times New Roman', 'Liberation Serif', serif; text-anchor: middle; fill: #ffffff" x="101.448" y="164.28" transform="rotate(-0 101.448 164.28)">SOM</text>
+    <text style="font-weight: 700; font-size: 13px; font-family: 'Times New Roman', 'Liberation Serif', serif; text-anchor: middle; fill: #ffffff" x="101.448" y="164.28" transform="rotate(-0 101.448 164.28)">SOM</text>
    </g>
    <g id="text_6">
-    <text style="font-size: 9px; font-family: 'Times New Roman', 'Liberation Serif', serif; text-anchor: middle; fill: #ffffff" x="101.448" y="176.8464" transform="rotate(-0 101.448 176.8464)">~$18M</text>
+    <text style="font-size: 13px; font-family: 'Times New Roman', 'Liberation Serif', serif; text-anchor: middle; fill: #ffffff" x="101.448" y="176.8464" transform="rotate(-0 101.448 176.8464)">~$18M</text>
    </g>
   </g>
  </g>
  <defs>
-  <clipPath id="pd6fb081821">
+  <clipPath id="pf515bce571">
    <rect x="7.2" y="7.2" width="188.496" height="188.496"/>
   </clipPath>
  </defs>
