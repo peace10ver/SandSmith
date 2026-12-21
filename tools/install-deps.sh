@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Installs pinned, SHA-256-verified tools into output/_toolchain (git-ignored).
 # Usage: tools/install-deps.sh [go] [spoc] [k8s]   (no arguments installs all)
-# The pinned list here is the source of truth; docs/setup.md explains it.
+# The pinned list here is the source of truth; docs/go-recorder.md explains it.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)

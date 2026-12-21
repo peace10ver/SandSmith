@@ -9,7 +9,7 @@ stores the learned syscall names but has no seccomp generator, so two Docker
 profiles are written from them:
   kubescape.json      learned names only, defaultAction ERRNO
   kubescape-oci.json  learned names plus the SPO OCI base syscalls
-Setup: docs/setup.md. Evaluate with benchmark.py --profile.
+Setup: bench/README.md. Evaluate with benchmark.py --profile.
 """
 
 import argparse
@@ -27,7 +27,7 @@ from benchmark import BENCH, ROOT, TARGETS, DEFAULT_TARGETS, get_workload, image
 
 K8S = ROOT / "output" / "_toolchain" / "k8s"
 CLUSTER = "sandsmith-ks"
-SETTLE_MINUTES = 7.5  # maxLearningPeriod 6m + updatePeriod 1m in the Helm values of docs/setup.md
+SETTLE_MINUTES = 7.5  # maxLearningPeriod 6m + updatePeriod 1m in kubescape-values.yaml
 ENV = {**os.environ, "KUBECONFIG": str(K8S / "kubeconfig"),
        "PATH": f"{K8S}{os.pathsep}{os.environ['PATH']}"}
 

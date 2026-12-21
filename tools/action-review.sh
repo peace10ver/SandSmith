@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run step of action.yml; also runnable locally (see docs/github-action.md).
+# Run step of action.yml; also runnable locally (see docs/go-recorder.md).
 set -eo pipefail
 if [[ "$FAIL_ON_ADDED" != true && "$FAIL_ON_ADDED" != false ]]; then
   echo "::error::fail-on-added must be true or false"

@@ -1,56 +1,38 @@
 # SandSmith
 
-SandSmith 是 Linux syscall 行為分析與 seccomp 加固工具，支援分階段錄製、原始碼歸因、兩層 seccomp filter，以及 CI 版本差異檢查。
+SandSmith 是 Linux syscall 行為分析與 seccomp 加固工具。透過正常 workload 錄製程式的啟動與服務階段，產生容器層及 runtime 層規則，並以 CI 檢查版本間的 syscall 權限變動。
 
-## Quick Start
+## Quick start
 
-需要 Linux 5.8+（`run` 的 Landlock 路徑規則需 5.13+、網路規則需 6.7+）、Go 1.23+ 及 GCC。一般使用者可直接錄製自己啟動的程式。
+需要 Linux 5.8+、Go 1.26+、GCC。完整 Landlock 路徑及 TCP 防護分別需要 Linux 5.13+、6.7+；runtime launcher 目前支援 amd64。
 
 ```bash
-CGO_ENABLED=0 go build -ldflags "-X main.version=v0.8.7" -o output/sandsmith ./cmd/sandsmith
-
+mkdir -p output
+CGO_ENABLED=0 go build -o output/sandsmith ./cmd/sandsmith
 gcc -g -O0 -fno-omit-frame-pointer targets/watchdog/watchdog.c -o output/watchdog
 
-output/sandsmith record --transition-syscall clock_nanosleep -- output/watchdog
-output/sandsmith explain
-output/sandsmith export --runtime-output output/seccomp_runtime.json
-```
-
-在切換點套用 runtime filter：
-
-```bash
-output/sandsmith run --runtime-profile output/seccomp_runtime.json \
+output/sandsmith record --transition-syscall clock_nanosleep \
+  --explained-output output/trace.json --output output/trace-raw.json -- output/watchdog
+output/sandsmith export --input output/trace.json \
+  --output output/container.json --runtime-output output/runtime.json
+output/sandsmith run --runtime-profile output/runtime.json \
   --transition-syscall clock_nanosleep -- output/watchdog
 ```
 
-`run` 以 seccomp user notification 執行 runtime 層，只在程序開始服務時短暫用 ptrace 注入 Landlock，可直接當成 Kubernetes pod 的命令（容器需允許 ptrace，容器層已包含）；k9s demo 見 [demo/README.md](demo/README.md)。
-
-比較兩次錄製並輸出 PR Markdown：
+部署至 Docker／Kubernetes 時，外層使用 `container.json` 作為 OCI seccomp profile，容器命令使用 `sandsmith run`。詳細部署方式見[使用指南](docs/go-recorder.md)。
 
 ```bash
-output/sandsmith diff --base baseline.json --head updated.json
+output/sandsmith diff --base baseline.json --head updated.json --phase runtime
 ```
 
-## Benchmark
+## 評測
 
-| Profile | Runtime syscall | 誤擋率 | 攔截率 |
-| --- | ---: | ---: | ---: |
-| Docker RuntimeDefault | — | 0% | 20% |
-| strace + OCI base | — | 2.38% | 36% |
-| **SandSmith 兩層** | **12–23** | **2.38%** | **100%** |
+18 支服務、36 個版本的 v0.8.3 同場實驗中，SandSmith 攔截 176/180 項外部探針及 266/285 項共同可測的程序內攻擊。後續 v0.8.7 的功能誤擋為 6/126，外部探針仍為 176/180。各版本的實驗條件、競品對照及已知限制見[評測結果](docs/testing.md)。
 
-評測涵蓋 nginx、redis、memcached、lighttpd、caddy 各兩個版本，以及 42 項 held-out test、50 項攻擊探針。
+## 文件
 
-## Documentation
-
-- [定位、優勢與競品比較](docs/positioning.md)
-- [測試結果（最新：v0.8.1 18 支程式三輪）](docs/testing.md)
-- [安全測試：真實漏洞、官方測試套件、壓測與自我攻擊（v0.8.7）](docs/security-tests.md)
-- [Go CLI、Docker 兩層規則與 trace 格式](docs/go-recorder.md)
-- [Formal verification、Z3 與 policy refinement](docs/filter-verification.md)
-- [Dataset、評測方法與重現指令](bench/README.md)
-
-```bash
-go test ./...
-python3 -m unittest discover -s bench
-```
+- [使用指南、架構與 GitHub Action](docs/go-recorder.md)
+- [評測結果與版本回歸](docs/testing.md)
+- [安全測試與已知限制](docs/security-tests.md)
+- [Formal verification](docs/filter-verification.md)
+- [Dataset 與重現指令](bench/README.md) · [Kubernetes demo](demo/README.md)
