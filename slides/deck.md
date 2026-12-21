@@ -354,3 +354,146 @@ digraph G {
 | Feasibility | 7 | Mainline Linux only, Z3 36 / 36, 12 services survive 5-min load at 84–105% throughput |
 | PoC demo & data | 8–10 | Live demo; 18 services: **97.8%** probes, **93.3%** in-process attacks blocked vs ≤ 53%; **4.76%** broken; 7 / 7 exploits, 4 / 4 upgrade incidents |
 | PoC code | GitHub | Modular Go CLI, CI with 12 bypass tests, README with reproduce commands |
+
+## Appendix (Q&A)
+### A1. Version history: fewer features broken, same attacks blocked
+
+<!--
+QA 用：v0.8.3 到 v0.8.7，誤擋從 16/126 降到 6/126，外部攻擊攔截一直維持 176/180。每一版改了什麼列在右欄。
+-->
+
+<style scoped>table { font-size: 16px !important; } td, th { padding: 5px 10px !important; }</style>
+
+<!-- _layout: middle -->
+
+| Version | Held-out features broken | External probes blocked | Main change |
+| :-- | --: | --: | :-- |
+| v0.8.3 | 16 / 126 | 176 / 180 | baseline of the 18-service comparison |
+| v0.8.4 | 6 / 126 | 176 / 180 | relax W^X for JIT, isolate helper exec, extend RuntimeBase |
+| v0.8.5 | 6 / 126 | 176 / 180 | `WAIT_KILLABLE_RECV` + `ERESTARTSYS`: fewer signal interruptions at startup |
+| v0.8.6 | 6 / 126 | 176 / 180 | serving-process `fork` denied by an in-kernel filter |
+| v0.8.7 | **6 / 126 (4.76%)** | **176 / 180** | `socket` family + type + protocol, code directories, init-process path limits, whiteout |
+
+[docs/testing.md; v0.8.7 also: in-process attacks 462 / 476, 7 / 7 public exploits blocked]{.faint}
+
+## Appendix (Q&A)
+### A2. Experiment design and Redis's official test suite
+
+<!--
+QA 用：18 支服務分成開發 5、驗證 7、保留 6；訓練只用 50 次正常請求；測試用沒錄過的獨立負載；攻擊只計入不設防時能成功的。Redis 官方 Tcl 測試：SandSmith 約 2.7%，SPO、Kubescape 約 18% 到 20%。
+-->
+
+<style scoped>table { font-size: 16px !important; } td, th { padding: 5px 10px !important; }</style>
+
+<!-- _layout: two middle -->
+
+::: a
+**Design**
+
+- 18 services × 2 versions = 36 versions
+- 5 development · 7 validation · 6 holdout (first run after rules were frozen)
+- **Train**: 50 normal requests, recorded
+- **Test**: separate held-out workload, never recorded
+- Attacks count only if they succeed unconfined
+- Same image, fresh container, UID 65534, all capabilities dropped
+:::
+
+::: b
+| Redis official Tcl tests broken | 5.0.7 (905) | 6.0.20 (1,051) |
+| :-- | --: | --: |
+| Docker default | 0% | 0% |
+| SPO | 18.78% | 17.51% |
+| Kubescape | 19.89% | 18.55% |
+| **SandSmith v0.8.3** | **2.65%** | **2.66%** |
+:::
+
+## Appendix (Q&A)
+### A3. Attacking ourselves: holes found and fixed, risks we disclose
+
+<!--
+QA 用：我們每一版都自己攻擊 SandSmith，找到洞就修，CI 裡 12 項繞過測試全部擋下。仍存在的風險主動揭露：注入 Landlock 完成前的短暫並行視窗、已經授權的資源被濫用、呼叫鏈可被偽造。
+-->
+
+<!-- _layout: two middle -->
+
+::: a
+**CI bypass suite: 12 / 12 blocked**
+
+io_uring, parent exec / read / write, helper reload, `/proc/self/mem`, UDP, ~60 escape attempts, foreign ABI, launcher failure and restart persistence
+
+**Holes we found and fixed**
+
+- io_uring opening sockets around seccomp → dropped by default
+- hijacked master running a shell → Landlock exec lock
+- `socket` checked by family only → family + type + protocol
+- planted script / `.so` in a writable dir → `write_code` rule
+- overlayfs whiteout path → denied by default
+:::
+
+::: b
+**Known risks (disclosed)**
+
+- **Concurrency window**: between the switch and the end of Landlock injection, other threads may still use base-filter calls (kernel reproduction exists)
+- **Authorized resources**: readable data, open fds, inherited UDP sockets can still be abused
+- **Call-chain exceptions**: the stack is attacker-controlled; call-preceded gadgets can forge `--allow-from`
+- **Legit exec / JIT** widen what RCE can do
+:::
+
+## Appendix (Q&A)
+### A4. Glossary
+
+<!--
+QA 用：名詞解釋。
+-->
+
+<style scoped>table { font-size: 17px !important; } td, th { padding: 6px 12px !important; }</style>
+
+<!-- _layout: middle -->
+
+| Term | Meaning |
+| :-- | :-- |
+| syscall | how a program asks the Linux kernel to do something (open a file, start a process …) |
+| seccomp | kernel filter that allows or blocks syscalls per process |
+| Landlock | kernel mechanism that limits which file paths and TCP ports a process may use |
+| OCI seccomp profile | the standard JSON format Docker and Kubernetes accept |
+| W^X | memory is never writable and executable at the same time |
+| RCE | remote code execution: the attacker runs code inside the service |
+| Z3 | SMT solver we use to prove the generated BPF filter matches its spec |
+
+## Appendix (Q&A)
+### A5. Sources
+
+<!--
+QA 用：資料來源，分成學術論文、官方文件、真實案例、市場與本專案數據。
+-->
+
+<!-- _layout: two middle -->
+
+::: a
+**Research background**
+
+- Lei et al., SPEAKER, DIMVA 2017
+- Ghavamnia et al., Temporal System Call Specialization, USENIX Security 2020
+- Rajagopalan et al., SysPart, ACM CCS 2023
+- Wang et al., Jitk, OSDI 2014
+
+**Mechanisms**
+
+- seccomp_unotify(2) man page (TOCTOU notes)
+- Landlock documentation · OpenBSD pinsyscalls(2)
+- GKE seccomp docs (Autopilot limits)
+:::
+
+::: b
+**Real incidents**
+
+- moby#42680 (clone3) · docker-nginx#1059 (pwritev2)
+- official-images#16829 (fchmodat2) · moby#43595 (close_range)
+- CVE-2021-41773 / 42013 · CVE-2022-0543
+
+**Market and our data**
+
+- CNCF Annual Cloud Native Survey 2025 · Red Hat State of Kubernetes Security 2024
+- Mordor Intelligence: Container Security; Kubernetes Runtime Security
+- This repo: `docs/testing.md`, `docs/security-tests.md`, `bench/README.md`
+:::
