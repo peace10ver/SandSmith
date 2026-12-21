@@ -106,6 +106,25 @@ SandSmith 的誤擋全是訓練沒跑到的功能：`uname`（INFO）、`pipe2`�
 
 Prometheus 找到兩個只有長時間執行才會碰到的問題。TSDB 跑幾分鐘、head chunk 滿了才寫磁碟：先是 `fallocate` 沒錄到，連容器層都不允許（容器層在 kernel 內判斷，拒絕不會印 `SANDSMITH_RUNTIME_DENIED`）；補上之後是 `renameat`。launcher 套 Landlock 時本來就把路徑類 syscall 加進 runtime 白名單、交給 Landlock 判斷，但容器層只有錄到的 syscall，沒錄到的 `renameat` 先在 kernel 被擋了。v0.8.4 把 `fallocate` 放進 RuntimeBase，有路徑規則時容器層也允許那些路徑類 syscall（`TestOuterAllowsLandlockPathCalls`）。重匯出後（`output/load-v84-prom/`）Prometheus 撐過 5 分鐘：53,699 rps、壓完 0 失敗。剩下的 `socket` 拒絕是它每秒抓取自己的連線斷掉後重連，抓取失敗但服務不受影響；`socket` 會給新能力，不放。
 
+**v0.8.6 最終版重跑（12 支，v0.8.6 錄的規則，`output/load-v86/`）：全部撐過 5 分鐘。**
+
+| | unconfined rps | SandSmith rps | 壓完失敗 | 拒絕 |
+|---|---:|---:|---:|---|
+| nginx | 81,306 | 68,183 | 0 | — |
+| lighttpd | 68,603 | 60,040 | 0 | — |
+| caddy | 70,818 | 68,313 | 0 | — |
+| apache | 75,701 | 69,952 | 0 | — |
+| gunicorn | 1,971 | 1,890 | 0 | — |
+| haproxy | 2,057 | 2,065 | 0 | — |
+| envoy | 1,537 | 1,545 | 0 | — |
+| prometheus | 63,625 | 54,912 | 0 | `socket`（自我抓取重連，見上） |
+| fastify | 60,729 | 60,752 | 1（`/file`，標準測試就有） | `ioctl` |
+| jetty | 113,486 | 110,582 | 1（upload，標準測試就有） | `utimensat` |
+| etcd | 87,023 | 85,579 | 0 | — |
+| redis（最慢指令） | 63,898 | 66,911 | 0 | — |
+
+壓完失敗的兩項都是錄製沒跑到的路由，和短測試一樣，不是長時間執行才出現的問題。
+
 haproxy、gunicorn 的 rps 受限於後端 fixture。rps 只是同一台機器上的粗略比較，不是效能測量。
 
 ## v0.8.3 的回歸驗證
