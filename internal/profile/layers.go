@@ -270,7 +270,7 @@ func ReadLandlock(data []byte) (*recorder.NetPorts, *recorder.FilePaths, error) 
 		return nil, nil, err
 	}
 	if policy.LandlockPaths != nil {
-		for _, path := range append(slices.Clone(policy.LandlockPaths.Write), policy.LandlockPaths.Read...) {
+		for _, path := range slices.Concat(policy.LandlockPaths.Write, policy.LandlockPaths.Read, policy.LandlockPaths.InitRead) {
 			if !filepath.IsAbs(path) || filepath.Clean(path) != path || path == "/" ||
 				(strings.HasPrefix(path, "/proc/") && slices.Contains(policy.LandlockPaths.Write, path)) {
 				return nil, nil, fmt.Errorf("invalid Landlock path %q", path)

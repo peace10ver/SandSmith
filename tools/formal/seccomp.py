@@ -28,6 +28,7 @@ ERRNO = 0x00050000
 X32_BIT = 0x40000000
 CLONE_THREAD = 0x10000
 PROT_EXEC = 4
+RENAME_WHITEOUT = 4
 
 
 def evaluate(program, words):
@@ -95,6 +96,7 @@ class Syscall:
         self.native = self.arch == ARCH_X86_64
         self.exec_memory = z3.And(self.is_call("mmap", "mprotect"), (self.args[2] & PROT_EXEC) != 0)
         self.new_process = z3.And(self.is_call("clone"), (self.args[0] & CLONE_THREAD) == 0)
+        self.whiteout = z3.And(self.is_call("renameat2"), (self.low[4] & RENAME_WHITEOUT) != 0)
         self.fionread = z3.And(self.is_call("ioctl"), self.low[1] == FIONREAD)
 
     def is_call(self, *names):

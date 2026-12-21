@@ -23,7 +23,9 @@
       "required": ["bind", "connect"],
       "properties": {
         "bind": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 65535 } },
-        "connect": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 65535 } }
+        "connect": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 65535 } },
+        "bind_any": { "type": "boolean" },
+        "connect_any": { "type": "boolean" }
       }
     },
     "runtime_socket_families": {
@@ -31,6 +33,24 @@
       "description": "Optional (v1.1). Address families passed to socket() during the runtime phase; when present the runtime profile allows socket() only for these.",
       "items": { "type": "integer", "minimum": 0 },
       "uniqueItems": true
+    },
+    "runtime_sockets": {
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["family", "type", "protocol"],
+        "properties": {"family": {"type": "integer"}, "type": {"type": "integer", "minimum": -1, "maximum": 15},
+                       "protocol": {"type": "integer"}}
+      }
+    },
+    "paths": {
+      "type": "object", "additionalProperties": false, "required": ["write", "read"],
+      "properties": {
+        "write": {"type": ["array", "null"], "items": {"type": "string"}},
+        "read": {"type": ["array", "null"], "items": {"type": "string"}},
+        "exec": {"type": "array", "items": {"type": "string"}},
+        "write_code": {"type": "array", "items": {"type": "string"}},
+        "init_read": {"type": "array", "items": {"type": "string"}}
+      }
     },
     "schema_version": {
       "type": "string",

@@ -81,6 +81,16 @@ class VerificationTests(unittest.TestCase):
         passed, log = self.check_filter(runtime)
         self.assertTrue(passed, log)
 
+    def test_whiteout_filter_and_stack(self):
+        runtime = profile(rule("read", "renameat2"))
+        outer = profile(rule("read", "renameat2", "execve", "execveat", "ioctl"))
+        data = self.generate(runtime)
+        passed, log = self.check_filter(runtime, data)
+        self.assertTrue(passed, log)
+        self.assertIn("PASS renameat2 with RENAME_WHITEOUT", log)
+        with redirect_stdout(StringIO()):
+            self.assertEqual(verify_stack(data, outer, runtime, None, {}), 0)
+
     def test_lost_socket_argument_guard_is_detected(self):
         runtime = profile(rule("read", "write"), socket_rule(2, 1, 6))
         data = self.generate(profile(rule("read", "write"), socket_rule(2)))

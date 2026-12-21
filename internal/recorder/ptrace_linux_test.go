@@ -936,6 +936,23 @@ func TestPlantedCode(t *testing.T) {
 	}
 }
 
+func TestInitReadDir(t *testing.T) {
+	for path, want := range map[string]string{
+		"/opt/nginx/conf/nginx.conf":          "/opt/nginx/conf",
+		"/etc/passwd":                         "/etc/passwd", // /etc file by file
+		"/proc/42/status":                     "/proc",       // helpers forked later read their own /proc
+		"/sys/fs/cgroup/cpu.max":              "/sys/fs/cgroup/cpu.max",
+		"/usr/lib/x86_64-linux-gnu/libc.so.6": "/usr/lib/x86_64-linux-gnu",
+	} {
+		if got, ok := initReadDir(path); !ok || got != want {
+			t.Errorf("initReadDir(%s) = %q, %v; want %q", path, got, ok, want)
+		}
+	}
+	if _, ok := initReadDir("/.dockerenv"); ok {
+		t.Error("a file directly in / must not grant the whole root")
+	}
+}
+
 func TestRuleDir(t *testing.T) {
 	for _, c := range []struct {
 		path, want string

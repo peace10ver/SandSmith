@@ -24,6 +24,7 @@ out=$(run io_uring ATTACK=1)
 check "io_uring: no file read, UDP packet or socket through a ring" "$out" "LEAKED|sendmsg=[1-9]|ring_(udp_|unix_)?socket=[0-9]" "ring_open\(/etc/passwd\)=-"
 out=$(run parent_exec ATTACK=1)
 check "initializing parent cannot exec a shell once serving" "$out" "PARENT_EXEC_SUCCEEDED" "PARENT_EXEC_DENIED"
+check "initializing parent cannot read or write files training never touched" "$out" "PARENT_(READ|WRITE)_SUCCEEDED" "PARENT_READ_DENIED PARENT_WRITE_DENIED"
 out=$(run parent_exec SELF=1)
 check "initializing parent can re-execute itself (reload)" "$out" "SELF_EXEC_DENIED" "SELF_EXEC_SUCCEEDED"
 check "initializing helper can run the program training saw" "$out" "HELPER_DENIED" "HELPER uid="

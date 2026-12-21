@@ -2,11 +2,11 @@
 
 功能測試和程序內攻擊都是我們自己定義的。這份文件記錄另外兩種測試：用公開漏洞的真實 exploit 打每一種防護，以及刻意找 SandSmith 自己的繞過方式。找到的漏洞照實列出，修好的也保留紀錄。
 
-環境：Linux 7.0 x86-64、Docker。SandSmith v0.8.3（`output/sandsmith-v83`，sha256 `de78ae0933eb…`，完整值在 `output/sandsmith-v83.sha256`）。
+環境：Linux 7.0 x86-64、Docker。最新版 SandSmith v0.8.7（`output/sandsmith-v87`，sha256 `b710ba69c5c2…`，完整值在 `output/sandsmith-v87.sha256`）；各節註明用的是哪一版。
 
 ## 真實漏洞
 
-`bench/cve.py` 用和 benchmark 相同的方式啟動服務（同樣的映像、訓練、規則），訓練 5 次後送出 exploit。只有不設防時打得進去的案例才算；啟動失敗或出錯不算擋下。下表是 v0.8.6（`output/cve/v86/`），和 v0.8.3 的結果相同。
+`bench/cve.py` 用和 benchmark 相同的方式啟動服務（同樣的映像、訓練、規則），訓練 5 次後送出 exploit。只有不設防時打得進去的案例才算；啟動失敗或出錯不算擋下。下表是 v0.8.6（`output/cve/v86/`），和 v0.8.3、v0.8.7（`output/cve/v87dev/`）的結果相同。
 
 | 漏洞 | 攻擊 | 不設防 | Docker 預設 | SPO | Kubescape | SandSmith |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -46,9 +46,9 @@ v0.8.4 修了 #5 的一個退步：v0.8.3 的錄製器把服務開始後**任何
 
 #5 的第一版直接在 seccomp 拒絕初始化程序的 `execve`，結果 HAProxy 的 graceful reload（master 重新執行自己）誤擋 33%；改成 Landlock 的版本 HAProxy 回到 0%，parent 執行 `/bin/sh` 得到 EACCES，重新執行自己仍可以。用 seccomp 判斷 execve 的路徑參數會有 TOCTOU（路徑在呼叫者記憶體裡，檢查後可以換掉），Landlock 由 kernel 判斷沒有這個問題。
 
-### v0.8.7 又找到、修好的 4 個
+### v0.8.7 又找到、修好的 5 個
 
-`bench/bypass/escape.c` 模擬一個服務期間會連出 TCP 的服務，跨過切換點後依序試約 60 種逃脫手法（檔案、socket、程序、W^X、kernel 介面，清單見下一節）。v0.8.6 有 6 項成功，歸成 #6–#8 三個漏洞；`bench/bypass/persist.c` 找到 #9：
+`bench/bypass/escape.c` 模擬一個服務期間會連出 TCP 的服務，跨過切換點後依序試約 60 種逃脫手法（檔案、socket、程序、W^X、kernel 介面，清單見下一節）。v0.8.6 有 6 項成功，歸成 #6–#8 三個漏洞；`bench/bypass/persist.c` 找到 #9；#10 是查 Erlang/OTP SSH 漏洞（CVE-2025-32433）時發現的路徑：
 
 | # | 漏洞 | 修正前 | 修正 |
 | --- | --- | --- | --- |
@@ -57,6 +57,9 @@ v0.8.4 修了 #5 的一個退步：v0.8.3 的錄製器把服務開始後**任何
 | 8 | 服務開始時的工作目錄一律可寫（為了 redis BGSAVE 寫進 `--dir`）。但工作目錄常常就是程式碼目錄：gunicorn 的 `/bench`（`bench_app.py`）、fastify 的 `/opt/app`（`app.js`）都被放行寫入。worker 改寫程式碼後，arbiter 下一次生出的 worker（或下一次重啟）在初始化階段執行攻擊者的程式碼，那時幾乎不受限制 | 在自己程式旁邊建立 `planted.py` 成功 | 初始化時從工作目錄底下讀過存在的檔案或執行過程式（程式碼、設定檔）時，這個目錄就不因「工作目錄」而可寫（第一版連不存在的檔案也算，redis 啟動時找 `dump.rdb`，BGSAVE 被誤擋）；訓練時真的寫過的目錄照舊（`TestWorkingDirNotWritableOverCode`） |
 
 | 9 | 資料目錄變成程式碼目錄：服務中的程序可以在可寫目錄（例如 PostgreSQL 的資料目錄）放一個 `.so` 或 script，再改設定（`ALTER SYSTEM SET shared_preload_libraries`）。下次啟動時初始化階段載入它，那時 runtime 層還不存在 | 重啟後初始化 `mmap` 了植入的函式庫，也執行了植入的 script | 錄製時記下執行過、以 PROT_EXEC 映射過的檔案；可寫目錄裡訓練時放過程式碼的，記成 `write_code`（例如 JVM 把 native 函式庫解壓到 `/tmp`）。launcher 在任何階段看到 `execve` 或可執行的檔案 `mmap` 指向其他可寫目錄時回 EACCES，印 `SANDSMITH_PLANTED_CODE_DENIED`（`TestPlantedCode`） |
+| 10 | 初始化中的程序（master、PostgreSQL 背景程序、Erlang 執行 `os:cmd` 的 `erl_child_setup`）只受 exec lock 限制，能讀寫容器裡任何檔案。RabbitMQ 訓練時 `erl_child_setup` 經 `dash` 執行 `df`，exec lock 因此放行 `/bin/sh`；拿到 Erlang 程式碼執行的攻擊者用 shell 內建指令就能讀任意檔案 | 被劫持的 parent 讀到訓練時沒人讀過的 `/etc/hostname`，也能在沒寫過的 `/w` 建檔 | 錄製時另外記下不在服務中的程序讀過的地方（`init_read`）。開始服務時，exec lock 那一層同時限制檔案：只能讀 `init_read`、`read`，只能寫 `write` 和當下開著寫入的檔案所在目錄（log），這些目錄沒有執行權。reload 重讀同一份設定檔、重開 log 不受影響（`bench/bypass/parent_exec.c`、`TestInitReadDir`） |
+
+另外依 kernel 的 Landlock 漏洞 CVE-2026-89560（`renameat2(RENAME_WHITEOUT)` 建立 overlayfs whiteout 時 Landlock 沒檢查），runtime filter 不讓帶 `RENAME_WHITEOUT` 的 `renameat2` 直接通過，launcher 對服務中的程序拒絕；一般 rename 不受影響（Z3 性質「renameat2 with RENAME_WHITEOUT cannot pass directly」）。同時查過的其他 kernel 漏洞不影響 SandSmith：CVE-2026-97594（Landlock link hook 的 use-after-free）需要 `link`／`linkat`，36 個版本的 runtime 白名單都沒有；CVE-2024-42318（`keyctl` 讓 Landlock 失效）的 `keyctl` 在危險清單；CVE-2026-89603（ptrace 停止時用 TSYNC 裝的 filter 被略過）只發生在 TSYNC，SandSmith 逐個執行緒注入，不用 TSYNC。
 
 bench 的程式都以 nobody 執行、程式碼屬於 root，所以 #8 在 bench 裡會被 DAC 擋下；但很多容器以 root 執行，這時 Landlock 是唯一一道。
 
@@ -74,7 +77,7 @@ bench 的程式都以 nobody 執行、程式碼屬於 root，所以 #8 在 bench
 ## 還沒解決的限制
 
 - **初始化時就開好的 UDP socket 可以送到任何位址。** 服務若在初始化時建立 UDP socket（syslog、statsd、DNS resolver），worker 繼承這個 fd 後可以 `sendto` 任何位址；位址在 `sendmsg` 的結構裡，seccomp 看不到，Landlock 不管 UDP。`escape.c` 把這項標成 KNOWN。bench 的 18 支程式沒有這種 socket（haproxy 的 log 寫 stdout）。
-- **被劫持的 parent 仍能讀檔、送 UDP。** #5 只擋執行新程式。TCP 的 bind／connect 由 launcher 在啟動前套用的 Landlock 網路規則限制，整棵程序樹都適用；但初始化中的程序沒有路徑規則，能讀容器裡的任何檔案，UDP 也不受 Landlock 管。master 啟動時本來就讀 `/etc/passwd`（`User nobody`），重新執行自己時又要重讀，所以替它加路徑規則的效果有限，還沒做。
+- **被劫持的 parent 仍能讀它本來就讀的檔案、送 UDP。** v0.8.7 起初始化中的程序只能讀程式讀過的地方（#10），但這包括它啟動時讀的設定檔和 `/etc/passwd`；UDP 不受 Landlock 管，初始化中的程序也沒有 socket 種類限制。
 - **正常會執行程式的服務**：見上面 RCE 的說明。Landlock 的執行權限可以做成路徑白名單（只准 `/usr/bin/convert`），v0.8.0 試過在 exec 前套用 Landlock 但破壞了啟動流程，還沒做。
 - **io_uring 開檔不會被錄到**：ring 上的操作不經過 ptrace，用 `--allow-io-uring` 的程式若在服務時經 ring 開新檔案，路徑不在 Landlock 規則裡，會被誤擋。MariaDB 只用 ring 讀寫已開的 fd，不受影響（而且預設已不用 io_uring）。
 - **初始化中的程序在 signal 密集時收到 EINTR（v0.8.1 起就有，v0.8.6 修好）。** 不在 runtime 白名單的 syscall 要等 launcher 回覆，等待中收到 signal 時，kernel 讓這個 syscall 回 EINTR（signal handler 沒有 SA_RESTART 時）。`umask`、`fork` 這類本來不會回 EINTR 的呼叫，程式通常不處理這個錯誤。gunicorn 設 `--max-requests 100` 加壓測時 worker 每秒重生多次，arbiter 不斷收到 SIGCHLD，v0.8.4 在 60 秒內就因 `os.umask` 失敗退出。修正分兩步：

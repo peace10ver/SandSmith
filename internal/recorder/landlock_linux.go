@@ -24,6 +24,12 @@ type FilePaths struct {
 	// there while serving would otherwise load at the next start, before the
 	// runtime layer exists (PostgreSQL's shared_preload_libraries).
 	WriteCode []string `json:"write_code,omitempty"`
+	// InitRead holds where processes read while not serving (initialization,
+	// and a master or helper after serving began). Once serving begins, the
+	// launcher confines processes still initializing to InitRead, Read and
+	// Write: a reload rereads the same configuration, but a hijacked master
+	// or a helper shell cannot read files the program never read.
+	InitRead []string `json:"init_read,omitempty"`
 	// cwds are working directories of serving processes, loaded the files read
 	// while initializing and code the programs run or mapped executable; finish
 	// decides which cwds become writable and which Write directories hold code.
@@ -220,6 +226,9 @@ func recordPath(paths *FilePaths, pid, tgid int, name string, args [6]uint64, ru
 		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
 			paths.load(path)
 		}
+		if dir, ok := initReadDir(path); ok {
+			paths.InitRead = insertSortedString(paths.InitRead, dir)
+		}
 		return
 	}
 	for _, own := range []int{tgid, pid} { // the rule is opened inside the tracee, where /proc/self is itself
@@ -236,6 +245,20 @@ func recordPath(paths *FilePaths, pid, tgid int, name string, args [6]uint64, ru
 	} else {
 		paths.Read = insertSortedString(paths.Read, dir)
 	}
+}
+
+// initReadDir is where an initialization read is granted. /proc as a whole:
+// a rule on /proc/self would cover only the process that opened it, not the
+// helpers it forks later, and every process in the container is the
+// program's. /sys files one by one, never their directories.
+func initReadDir(path string) (string, bool) {
+	switch {
+	case path == "/proc" || strings.HasPrefix(path, "/proc/"):
+		return "/proc", true
+	case strings.HasPrefix(path, "/sys/"):
+		return path, true
+	}
+	return ruleDir(path, false)
 }
 
 // recordExec files the program an execve or execveat runs.

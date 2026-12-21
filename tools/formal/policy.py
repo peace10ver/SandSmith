@@ -113,11 +113,12 @@ class RuntimePolicy:
         self.numbers = numbers
         self.allowed = z3.Or(rules)
         self.serving = z3.And(call.native, z3.Not(call.is_call("clone3")),
-                              z3.Or(call.fionread, z3.And(self.allowed, z3.Not(call.exec_memory), z3.Not(call.new_process))))
+                              z3.Or(call.fionread, z3.And(self.allowed, z3.Not(call.exec_memory),
+                                                       z3.Not(call.new_process), z3.Not(call.whiteout))))
 
     def base_result(self, notify, fork_in_kernel):
         c = self.call
-        direct = z3.And(self.allowed, z3.Not(c.in_numbers(notify)), z3.Not(c.exec_memory),
+        direct = z3.And(self.allowed, z3.Not(c.in_numbers(notify)), z3.Not(c.exec_memory), z3.Not(c.whiteout),
                         z3.Or(fork_in_kernel, z3.Not(c.new_process)))
         return z3.If(z3.Not(c.native), z3.BitVecVal(KILL, 32),
                      z3.If(c.is_call("clone3"), z3.BitVecVal(ENOSYS, 32),
@@ -136,5 +137,5 @@ def supervisor_decision(data, call):
                    for k in kinds])
     bad_socket = z3.And(call.is_call("socket"), bool(kinds), z3.Not(match))
     allows = z3.And(call.in_numbers(data["allowlist"]), z3.Not(call.exec_memory),
-                    z3.Not(call.new_process), z3.Not(bad_socket))
+                    z3.Not(call.new_process), z3.Not(call.whiteout), z3.Not(bad_socket))
     return allows, z3.And(z3.Not(call.exec_memory), z3.Not(allows))

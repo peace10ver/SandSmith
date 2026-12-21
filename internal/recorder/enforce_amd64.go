@@ -167,6 +167,10 @@ func RuntimeFilterBytes(numbers []int, sockets []SocketKind, notify []int, forkI
 				unix.SockFilter{Code: unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K, Jt: 1, K: uint32(number)},
 				unix.SockFilter{Code: unix.BPF_JMP | unix.BPF_JA, K: uint32(len(body) + 1)})
 			instructions = append(append(instructions, body...), unix.SockFilter{Code: unix.BPF_RET | unix.BPF_K, K: rest})
+		case unix.SYS_RENAMEAT2:
+			// RENAME_WHITEOUT creates an overlayfs whiteout, which Landlock
+			// failed to check (CVE-2026-89560); services never need it.
+			instructions = append(instructions, argGuard(number, 4, unix.RENAME_WHITEOUT, false, rest)...)
 		case unix.SYS_CLONE:
 			if forkInKernel {
 				instructions = append(instructions, allowNumber(number)...)

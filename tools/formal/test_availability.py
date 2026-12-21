@@ -76,6 +76,14 @@ class AvailabilityTests(unittest.TestCase):
         self.assertEqual(report["results"][1]["witness"]["layers"], ["supervisor"])
         self.assertEqual(int(report["results"][1]["witness"]["arguments"][2], 16), 17)
 
+    def test_whiteout_guard(self):
+        runtime = profile(allow("renameat2"))
+        report = self.contract(runtime, runtime, {"syscalls": [
+            {"name": "renameat2", "phase": "runtime", "args": [eq(4, 1)]},
+            {"name": "renameat2", "phase": "runtime", "args": [eq(4, 4)]},
+            {"name": "renameat2", "phase": "init", "args": [eq(4, 4)]}]})
+        self.assertEqual([r["status"] for r in report["results"]], ["allowed", "blocked", "allowed"])
+
     def test_fork_filter_and_caller_jit_exceptions(self):
         runtime = profile(allow("clone", "mmap"))
         outer = profile(allow("clone", "mmap"))

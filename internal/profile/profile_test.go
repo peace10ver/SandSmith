@@ -116,7 +116,7 @@ func TestRuntimeSocketFamilies(t *testing.T) {
 	trace := &recorder.Trace{Arch: "x86_64", RuntimeSocketFamilies: []int{2, 10},
 		RuntimeSockets: []recorder.SocketKind{{Family: 2, Type: 1}, {Family: 10, Type: 1}, {Family: 16, Type: 3, Protocol: 0}},
 		NetPorts:       &recorder.NetPorts{Bind: []int{8080}, Connect: []int{}, ConnectAny: true},
-		Paths:          &recorder.FilePaths{Write: []string{"/data"}, Read: []string{}}, Events: []recorder.Event{
+		Paths:          &recorder.FilePaths{Write: []string{"/data"}, Read: []string{}, InitRead: []string{"/etc/app.conf"}}, Events: []recorder.Event{
 			{Phase: "runtime", SyscallID: 41, SyscallName: "socket", Count: 1}, {Phase: "runtime", SyscallID: 0, SyscallName: "read", Count: 1}}}
 	_, runtime, err := BuildLayers(trace, nil, false)
 	if err != nil {

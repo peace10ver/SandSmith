@@ -16,7 +16,7 @@ import (
 
 func TestSupervisorDecide(t *testing.T) {
 	sv := &supervisor{
-		allowed: map[int]bool{unix.SYS_MMAP: true, unix.SYS_CLONE: true, unix.SYS_SOCKET: true, unix.SYS_READ: true},
+		allowed: map[int]bool{unix.SYS_MMAP: true, unix.SYS_CLONE: true, unix.SYS_SOCKET: true, unix.SYS_READ: true, unix.SYS_RENAMEAT2: true},
 		sockets: []SocketKind{{unix.AF_INET, unix.SOCK_STREAM, 0}, {unix.AF_INET6, -1, -1}, {unix.AF_INET, unix.SOCK_RAW, 0}},
 	}
 	for _, tc := range []struct {
@@ -42,6 +42,8 @@ func TestSupervisorDecide(t *testing.T) {
 		{"family recorded without a type", true, unix.SYS_SOCKET, [6]uint64{unix.AF_INET6, unix.SOCK_DGRAM}, allowCall},
 		{"other family", true, unix.SYS_SOCKET, [6]uint64{unix.AF_UNIX, unix.SOCK_STREAM}, checkCaller},
 		{"outside allowlist", true, unix.SYS_EXECVE, [6]uint64{}, checkCaller},
+		{"rename", true, unix.SYS_RENAMEAT2, [6]uint64{4: unix.RENAME_NOREPLACE}, allowCall},
+		{"rename creating a whiteout", true, unix.SYS_RENAMEAT2, [6]uint64{4: unix.RENAME_WHITEOUT}, checkCaller},
 	} {
 		if got := sv.decide(tc.runtime, tc.number, tc.args); got != tc.want {
 			t.Errorf("%s: decide = %d, want %d", tc.name, got, tc.want)
@@ -181,5 +183,26 @@ func TestPhaseSnapshotInterleavingAudit(t *testing.T) {
 	if sv.decide(observedRuntime, unix.SYS_EXECVE, [6]uint64{}) != allowCall ||
 		sv.decide(currentRuntime, unix.SYS_EXECVE, [6]uint64{}) != checkCaller {
 		t.Fatal("phase snapshot interleaving differs from the audited model")
+	}
+}
+
+func TestOpenWriteDirs(t *testing.T) {
+	logs, config := t.TempDir(), t.TempDir()
+	log, err := os.OpenFile(filepath.Join(logs, "access.log"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+	if err := os.WriteFile(filepath.Join(config, "app.conf"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	conf, err := os.Open(filepath.Join(config, "app.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conf.Close()
+	dirs := openWriteDirs(os.Getpid())
+	if !slices.Contains(dirs, logs) || slices.Contains(dirs, config) {
+		t.Fatalf("open write dirs %v: want %s (log open for writing), not %s (read only)", dirs, logs, config)
 	}
 }

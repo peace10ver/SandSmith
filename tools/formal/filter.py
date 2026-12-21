@@ -22,6 +22,7 @@ def verify(data, profile, transition=None, allow_from_clone=False, emit=print):
     proofs.check("foreign architecture killed", z3.And(z3.Not(call.native), base != KILL))
     proofs.check("clone3 returns ENOSYS", z3.And(call.native, call.is_call("clone3"), base != ENOSYS))
     proofs.check("executable memory cannot pass directly", z3.And(call.native, call.exec_memory, base != NOTIFY))
+    proofs.check("renameat2 with RENAME_WHITEOUT cannot pass directly", z3.And(call.native, call.whiteout, base != NOTIFY))
     for number in sorted(notify):
         proofs.check(f"{call.names[number]} reaches supervisor", z3.And(call.native, call.nr == number, base != NOTIFY))
     if data.get("fork_filter"):
@@ -34,7 +35,7 @@ def verify(data, profile, transition=None, allow_from_clone=False, emit=print):
     allows, _ = supervisor_decision(data, call)
     # Compare the scalar supervisor decision with the raw specification even
     # for calls normally handled directly by BPF.
-    expected_supervisor = z3.And(spec.allowed, z3.Not(call.exec_memory), z3.Not(call.new_process))
+    expected_supervisor = z3.And(spec.allowed, z3.Not(call.exec_memory), z3.Not(call.new_process), z3.Not(call.whiteout))
     proofs.check("supervisor scalar policy agrees with independent JSON specification", allows != expected_supervisor,
                  witness=lambda m: call.witness(m, actual=allows, expected=expected_supervisor))
     return proofs.finish()
