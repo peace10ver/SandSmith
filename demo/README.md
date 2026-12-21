@@ -24,3 +24,21 @@ demo/k8s/record.sh    # 重新部署並錄製：output/demo/sandsmith-k9s.{cast,
 ```
 
 `record.sh` 以 `drive.py` 在 pseudo-terminal 裡按固定節奏輸入指令與 k9s 按鍵，asciinema 以 headless 模式錄製，agg 轉成 GIF，ffmpeg（`imageio-ffmpeg`）轉成 MP4。k9s 的設定與 plugin 寫在 `output/demo/k9s-home/`，不動使用者自己的設定。
+
+# 實機操作 demo 影片
+
+[`video/sandsmith-demo.mp4`](video/sandsmith-demo.mp4)：約 3 分鐘的 1080p 影片，給沒有背景知識的觀眾看：左邊兩個真的終端機，右邊流程圖標出現在在哪一步，下方字幕。
+
+1. **情境一：沒有防護**：示範伺服器 [`video/minihttpd.c`](video/minihttpd.c) 故意留了兩個漏洞。curl 路徑穿越讀到 `/etc/passwd`，除錯後門執行 `id`。
+2. **導入 SandSmith**：`record` 一邊錄一邊跑正常測試（`train.sh`），`explain` 列出服務階段的 syscall 與原始碼行號，`export` 產生兩層規則。
+3. **情境二：SandSmith 保護**：`run` 下同樣的攻擊，路徑穿越回 403（Landlock），執行指令回 `fork: Operation not permitted`；`SANDSMITH_TEST_ATTACKS` 注入的 17 種入侵動作全部被擋，正常請求照常 200。
+4. **升級把關**：v2（`-DV2`）多了 UDP 使用統計，`diff --phase runtime` 列出新增的 `socket`、`sendto` 及行號。
+
+```bash
+demo/video/setup.sh                                           # 一次：xterm.js 與 Playwright 裝到 output/demo-video
+output/demo-video/venv/bin/python demo/video/record_video.py  # -> demo/video/sandsmith-demo.mp4
+```
+
+需要 Linux 5.13+（Landlock）、Go、gcc、curl、jq、ffmpeg 和 Chrome。腳本先建置 sandsmith，在暫存目錄開兩個真的 bash（pseudo-terminal），逐字輸入每個指令：編譯、啟動伺服器、curl、sandsmith 的每個子命令都真的執行，畫面上的終端機是這兩個 pseudo-terminal 的 xterm.js 畫面。字幕裡的數字（syscall 數、行號）從終端機輸出讀出來。[`video/stage.html`](video/stage.html) 只負責流程圖、步驟和字幕；錄影方式是 Chrome screencast 轉 30 fps H.264。
+
+`export` 用的是 `record --explained-output` 的 trace：`explain` 輸出的 `explained_trace.json` 不含 Landlock 的 `paths`、`net_ports`，用它匯出的 runtime 層不會限制路徑。

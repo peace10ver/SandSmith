@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="zh-Hant">
+<meta charset="utf-8">
+<title>SandSmith Demo</title>
+<!-- Recording stage. The two terminals on the left show real bash sessions on pseudo-terminals that
+     demo/video/record_video.py drives; around them, an animated flow diagram, the current step and captions. -->
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; width: 1920px; height: 1080px; overflow: hidden; background: #0f172a; color: #e2e8f0;
+         font-family: "Noto Sans TC", "Microsoft JhengHei", sans-serif; }
+  #top { position: absolute; left: 28px; right: 28px; top: 16px; height: 50px; display: flex; align-items: center; gap: 16px; }
+  #top b { font-size: 24px; color: #fff; } #top .grp { margin-left: auto; color: #94a3b8; font-size: 18px; }
+  #pill { padding: 4px 16px; border-radius: 999px; font-size: 18px; font-weight: 700; background: #334155; transition: background .4s; }
+  /* terminals */
+  .term { position: absolute; left: 28px; width: 1240px; border-radius: 14px; overflow: hidden; background: #0b1020;
+          box-shadow: 0 20px 60px rgba(0,0,0,.5); border: 3px solid transparent; transition: border-color .3s, box-shadow .3s; }
+  .term.hot { border-color: #facc15; box-shadow: 0 0 22px #facc1588; }
+  #w1 { top: 80px; height: 436px; } #w2 { top: 528px; height: 436px; }
+  .bar { height: 40px; background: #1f2937; display: flex; align-items: center; gap: 12px; padding: 0 14px; }
+  .dot { width: 12px; height: 12px; border-radius: 50%; display: inline-block; margin-right: 5px; }
+  .who { font-weight: 700; font-size: 17px; padding: 2px 12px; border-radius: 8px; background: #334155; color: #fff; white-space: nowrap; transition: transform .3s; }
+  .who.flash { transform: scale(1.1); }
+  .shield { margin-left: auto; font-size: 16px; font-weight: 700; padding: 2px 12px; border-radius: 8px; display: none; }
+  .shield.off { display: block; background: #7f1d1d; color: #fecaca; } .shield.on { display: block; background: #14532d; color: #bbf7d0; }
+  .screen { padding: 8px 10px 0 12px; }
+  /* side panel */
+  #side { position: absolute; left: 1292px; top: 80px; width: 600px; height: 884px; background: #111c33; border-radius: 14px; padding: 18px 20px; }
+  #stitle { font-size: 22px; font-weight: 800; margin: 0 0 4px; }
+  svg { width: 560px; height: 470px; display: block; }
+  .node rect { fill: #1e293b; stroke: #475569; stroke-width: 2; rx: 12; transition: all .35s; }
+  .node text { fill: #e2e8f0; font-size: 17px; font-weight: 700; text-anchor: middle; }
+  .node text.sub { font-size: 13px; font-weight: 500; fill: #94a3b8; }
+  .node.on rect { stroke: #facc15; stroke-width: 4; fill: #2b3548; filter: drop-shadow(0 0 10px #facc15aa); }
+  .node.ss rect { stroke: #22c55e; } .node.ss.on rect { stroke: #4ade80; filter: drop-shadow(0 0 12px #4ade80); }
+  .node.bad rect { stroke: #f87171; }
+  .node.safe rect { stroke: #4ade80; stroke-width: 4; } .node.open rect { stroke: #f87171; stroke-width: 4; }
+  .edge { fill: none; stroke: #334155; stroke-width: 3; transition: stroke .3s; }
+  .edge.active { stroke-dasharray: 10 8; animation: dash .7s linear infinite; stroke-width: 4; }
+  .edge.active.bad { stroke: #f87171; } .edge.active.good { stroke: #4ade80; } .edge.active.info { stroke: #60a5fa; } .edge.active.warn { stroke: #fbbf24; }
+  @keyframes dash { to { stroke-dashoffset: -18; } }
+  .elabel { fill: #64748b; font-size: 14px; } .elabel.active { fill: #f8fafc; font-weight: 700; }
+  .pkt.bad { fill: #f87171; } .pkt.good { fill: #4ade80; } .pkt.info { fill: #60a5fa; } .pkt.warn { fill: #fbbf24; }
+  #blocked { opacity: 0; transition: opacity .3s; } #blocked.show { opacity: 1; animation: pop .5s; }
+  @keyframes pop { 40% { transform: scale(1.4); } }
+  /* the two-layer timeline */
+  .lane rect.bg { fill: #1e293b; rx: 8; }
+  .lane rect.fill { rx: 8; transition: all .5s; opacity: .25; }
+  .lane.on rect.fill { opacity: 1; } .lane text { font-size: 14px; font-weight: 700; fill: #0f172a; }
+  .lane.dim text { fill: #94a3b8; }
+  #cut { stroke: #facc15; stroke-width: 2; stroke-dasharray: 5 4; opacity: .3; transition: opacity .4s; } #cut.on { opacity: 1; }
+  #cutl { fill: #facc15; font-size: 13px; font-weight: 700; opacity: .3; transition: opacity .4s; } #cutl.on { opacity: 1; }
+  #steps { list-style: none; margin: 6px 0 0; padding: 0; }
+  #steps li { font-size: 17px; padding: 6px 12px 6px 44px; border-radius: 10px; position: relative; color: #64748b; transition: all .3s; }
+  #steps li::before { content: attr(data-n); position: absolute; left: 12px; top: 6px; font-weight: 800; }
+  #steps li.done { color: #94a3b8; } #steps li.done::before { content: "✓"; color: #4ade80; }
+  #steps li.cur { color: #fff; background: #1e3a8a; font-weight: 700; }
+  #steps li.cur::before { content: "▶"; color: #facc15; }
+  /* caption */
+  #cap { position: absolute; left: 28px; right: 28px; top: 978px; height: 86px; display: flex; align-items: center; justify-content: center;
+         font-size: 30px; font-weight: 700; color: #fff; text-align: center; background: #1e293b; border-radius: 14px; padding: 0 30px; }
+  #cap.swap { animation: capin .45s; } @keyframes capin { from { opacity: 0; transform: translateY(8px); } }
+  /* full-screen cards */
+  #card { position: absolute; inset: 0; z-index: 30; display: flex; flex-direction: column; align-items: center; justify-content: center;
+          background: #0f172a; opacity: 0; pointer-events: none; transition: opacity .5s; text-align: center; }
+  #card.show { opacity: 1; }
+  #card h1 { font-size: 72px; margin: 0 0 26px; } #card p { font-size: 32px; margin: 8px; color: #cbd5e1; }
+  #card .bar2 { width: 120px; height: 8px; border-radius: 4px; margin-bottom: 30px; }
+</style>
+<body>
+<div id="top"><b>SandSmith · 實機 Demo</b><span id="pill">—</span><span class="grp">Linux syscall 最小權限加固</span></div>
+
+<div class="term" id="w1"><div class="bar"><span><i class="dot" style="background:#ef4444"></i><i class="dot" style="background:#f59e0b"></i><i class="dot" style="background:#22c55e"></i></span>
+  <span class="who" id="who1">—</span><span class="shield" id="sh1"></span></div><div class="screen" id="t1"></div></div>
+<div class="term" id="w2"><div class="bar"><span><i class="dot" style="background:#ef4444"></i><i class="dot" style="background:#f59e0b"></i><i class="dot" style="background:#22c55e"></i></span>
+  <span class="who" id="who2">—</span></div><div class="screen" id="t2"></div></div>
+
+<div id="side">
+  <div id="stitle">—</div>
+  <svg viewBox="0 0 640 540">
+    <defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#64748b"/></marker></defs>
+    <!-- edges (ids used by flow()) -->
+    <path id="eDev" class="edge" d="M180,52 L234,52" marker-end="url(#arr)"/>
+    <path id="eAtk" class="edge" d="M460,52 L406,52" marker-end="url(#arr)"/>
+    <path id="eRec" class="edge" d="M280,84 C240,130 110,130 75,184" marker-end="url(#arr)"/>
+    <path id="eRE" class="edge" d="M127,214 L141,214" marker-end="url(#arr)"/>
+    <path id="eEX" class="edge" d="M253,214 L267,214" marker-end="url(#arr)"/>
+    <path id="eXU" class="edge" d="M379,214 L393,214" marker-end="url(#arr)"/>
+    <path id="eUP" class="edge" d="M449,184 C430,130 380,120 362,86" marker-end="url(#arr)"/>
+    <path id="eRD" class="edge" d="M70,246 C70,300 560,300 572,248" marker-end="url(#arr)"/>
+    <text class="elabel" data-e="eDev" x="207" y="40" text-anchor="middle">正常請求</text>
+    <text class="elabel" data-e="eAtk" x="433" y="40" text-anchor="middle">攻擊</text>
+    <text class="elabel" data-e="eRec" x="150" y="128" text-anchor="middle">錄下每個 syscall</text>
+    <text class="elabel" data-e="eUP" x="470" y="128" text-anchor="middle">套上兩層規則</text>
+    <text class="elabel" data-e="eRD" x="320" y="308" text-anchor="middle">錄兩個版本比較</text>
+    <!-- nodes -->
+    <g class="node" id="Dev"><rect x="20" y="22" width="160" height="62"/><text x="100" y="48">👩‍💻 開發者</text><text class="sub" x="100" y="70">正常使用・測試</text></g>
+    <g class="node" id="P"><rect x="240" y="22" width="160" height="62"/><text x="320" y="48">minihttpd</text><text class="sub" x="320" y="70" id="Psub">示範網頁伺服器</text></g>
+    <g class="node bad" id="A"><rect x="460" y="22" width="160" height="62"/><text x="540" y="48">🕵️ 攻擊者</text><text class="sub" x="540" y="70">讀檔・執行指令</text></g>
+    <g id="blocked"><circle cx="433" cy="52" r="15" fill="#dc2626"/><path d="M426,45 L440,59 M440,45 L426,59" stroke="#fff" stroke-width="4"/></g>
+    <g class="node ss" id="R"><rect x="15" y="184" width="112" height="62"/><text x="71" y="210">① record</text><text class="sub" x="71" y="232">錄製</text></g>
+    <g class="node ss" id="E"><rect x="141" y="184" width="112" height="62"/><text x="197" y="210">② explain</text><text class="sub" x="197" y="232">對應原始碼</text></g>
+    <g class="node ss" id="X"><rect x="267" y="184" width="112" height="62"/><text x="323" y="210">③ export</text><text class="sub" x="323" y="232">產生兩層規則</text></g>
+    <g class="node ss" id="U"><rect x="393" y="184" width="112" height="62"/><text x="449" y="210">④ run</text><text class="sub" x="449" y="232">服務後收緊</text></g>
+    <g class="node ss" id="D"><rect x="519" y="184" width="112" height="62"/><text x="575" y="210">⑤ diff</text><text class="sub" x="575" y="232">升級把關</text></g>
+    <!-- two-layer timeline -->
+    <text x="20" y="352" fill="#cbd5e1" font-size="16" font-weight="700">兩層規則：程式一生的兩個階段</text>
+    <text x="20" y="384" fill="#94a3b8" font-size="14">啟動（讀設定、開 port）</text>
+    <text x="400" y="384" fill="#94a3b8" font-size="14">服務（接連線、回應）</text>
+    <g class="lane" id="L1"><rect class="bg" x="20" y="396" width="600" height="38"/><rect class="fill" x="20" y="396" width="600" height="38" fill="#60a5fa"/>
+      <text x="34" y="421">容器層：程式用過的全部 syscall（全程有效）</text></g>
+    <g class="lane" id="L2"><rect class="bg" x="20" y="446" width="600" height="38"/><rect class="fill" x="380" y="446" width="240" height="38" fill="#4ade80"/>
+      <text x="392" y="471">runtime 層：只留服務需要的</text></g>
+    <line id="cut" x1="380" y1="390" x2="380" y2="500"/><text id="cutl" x="380" y="520" text-anchor="middle">第一次 accept4 ＝ 開始服務</text>
+    <g id="pkts"></g>
+  </svg>
+  <ol id="steps"></ol>
+</div>
+
+<div id="cap">—</div>
+<div id="card"><div class="bar2" id="cbar"></div><h1 id="ctitle"></h1><div id="clines"></div></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const NODES = ["Dev", "P", "A", "R", "E", "X", "U", "D"];
+const T = {};
+function initTerms(cols, rows) {
+  for (const n of [1, 2]) {
+    T[n] = new Terminal({ cols, rows, fontSize: 16, lineHeight: 1.1, fontFamily: '"Cascadia Mono", "DejaVu Sans Mono", monospace',
+      theme: { background: "#0b1020", foreground: "#e2e8f0", green: "#4ade80", brightGreen: "#86efac", red: "#f87171", blue: "#60a5fa", brightBlue: "#93c5fd", cyan: "#67e8f9" },
+      cursorBlink: false, scrollback: 2000 });
+    T[n].open($("t" + n));
+  }
+}
+function tw(n, data) { T[n].write(data); }
+function card(title, lines, color) {
+  $("ctitle").textContent = title; $("cbar").style.background = color || "#60a5fa";
+  $("clines").replaceChildren(...lines.map(l => { const p = document.createElement("p"); p.textContent = l; return p; }));
+  $("card").classList.add("show");
+}
+function hideCard() { $("card").classList.remove("show"); }
+function scene(o) {
+  $("pill").textContent = o.pill; $("pill").style.background = o.color; $("stitle").textContent = o.title; $("stitle").style.color = o.color;
+  $("steps").replaceChildren(...o.steps.map((s, i) => { const li = document.createElement("li"); li.textContent = s; li.dataset.n = i + 1; return li; }));
+  flow([]); focus([]); blocked(false);
+}
+function step(i) { [...$("steps").children].forEach((li, k) => { li.className = k < i ? "done" : k === i ? "cur" : ""; }); }
+function focus(ids) { for (const id of NODES) $(id).classList.toggle("on", ids.includes(id)); }
+function flow(ids, kind) {
+  $("pkts").replaceChildren();
+  for (const e of document.querySelectorAll(".edge")) e.classList.remove("active", "bad", "good", "info", "warn");
+  for (const l of document.querySelectorAll(".elabel")) l.classList.remove("active");
+  ids.forEach((id, k) => {
+    $(id).classList.add("active", kind); document.querySelector(`.elabel[data-e="${id}"]`)?.classList.add("active");
+    const ns = "http://www.w3.org/2000/svg", c = document.createElementNS(ns, "circle"), m = document.createElementNS(ns, "animateMotion"),
+          mp = document.createElementNS(ns, "mpath");
+    c.setAttribute("class", "pkt " + kind); c.setAttribute("r", 8);
+    m.setAttribute("dur", "1.4s"); m.setAttribute("repeatCount", "indefinite"); m.setAttribute("begin", (k * 0.7) + "s");
+    mp.setAttribute("href", "#" + id); m.append(mp); c.append(m); $("pkts").append(c);
+  });
+}
+function blocked(on) { $("blocked").classList.toggle("show", on); }
+// server state: "off" (no protection), "on" (SandSmith), or null (stopped)
+function server(state, sub) {
+  $("P").classList.toggle("open", state === "off"); $("P").classList.toggle("safe", state === "on");
+  $("Psub").textContent = sub || "示範網頁伺服器";
+  const s = $("sh1"); s.className = "shield" + (state ? " " + state : "");
+  s.textContent = state === "on" ? "🛡️ SandSmith 保護中" : state === "off" ? "⚠️ 沒有任何限制" : "";
+}
+// layers: [] dim, ["L1"] container layer, ["L1","L2"] both; cut: show the accept4 transition
+function layers(ids, cut) {
+  for (const id of ["L1", "L2"]) { $(id).classList.toggle("on", ids.includes(id)); $(id).classList.toggle("dim", !ids.includes(id)); }
+  $("cut").classList.toggle("on", !!cut); $("cutl").classList.toggle("on", !!cut);
+}
+function who(n, t) { const a = $("who" + n); a.textContent = t; a.classList.add("flash"); setTimeout(() => a.classList.remove("flash"), 400); }
+function hot(n) { const was = $("w" + n)?.classList.contains("hot"); for (const k of [1, 2]) $("w" + k).classList.toggle("hot", k === n); return !was; }
+function caption(t) { const c = $("cap"); c.textContent = t; c.classList.remove("swap"); void c.offsetWidth; c.classList.add("swap"); }
+</script>
+</body>
+</html>
