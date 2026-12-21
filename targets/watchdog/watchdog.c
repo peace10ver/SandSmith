@@ -3,7 +3,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <string.h>
-
+#include <sys/socket.h>
 /* Simulated initialization phase: read host configuration file. */
 void init_config(void) {
     int fd = open("/etc/hostname", O_RDONLY);
@@ -14,6 +14,11 @@ void init_config(void) {
         close(fd);
     }
 }
+
+void open_udp_socket(void) {
+      int fd = socket(AF_INET, SOCK_DGRAM, 0);
+      if (fd >= 0) close(fd);
+  }
 
 /* Simulated steady-state runtime phase: append periodic heartbeat logs. */
 void write_heartbeat(int count) {
@@ -43,6 +48,7 @@ int main(void) {
 
     for (int i = 1; i <= 3; i++) {
         write_heartbeat(i);
+        open_udp_socket();
         sleep(1);
     }
 
