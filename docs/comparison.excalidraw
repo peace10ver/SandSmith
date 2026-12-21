@@ -1,0 +1,74 @@
+{
+  "type": "excalidraw",
+  "version": 2,
+  "source": "https://excalidraw.com",
+  "elements": [
+    {"type":"text","id":"title","x":40,"y":24,"width":1200,"height":38,"text":"Same attacker inside nginx: where is each action stopped?","fontSize":30,"fontFamily":3,"textAlign":"left","verticalAlign":"top","strokeColor":"#1e40af","roughness":0},
+
+    {"type":"text","id":"l_head","x":40,"y":88,"width":720,"height":32,"text":"SandSmith: 3 layers","fontSize":25,"fontFamily":3,"textAlign":"left","verticalAlign":"top","strokeColor":"#047857","roughness":0},
+    {"type":"text","id":"l_sub","x":40,"y":124,"width":720,"height":20,"text":"tightens again once the service starts serving","fontSize":16,"fontFamily":3,"textAlign":"left","verticalAlign":"top","strokeColor":"#64748b","roughness":0},
+    {"type":"text","id":"r_head","x":840,"y":88,"width":720,"height":32,"text":"SPO / Kubescape seccomp: 1 layer","fontSize":25,"fontFamily":3,"textAlign":"left","verticalAlign":"top","strokeColor":"#b45309","roughness":0},
+    {"type":"text","id":"r_sub","x":840,"y":124,"width":720,"height":20,"text":"one recorded profile covers startup and serving","fontSize":16,"fontFamily":3,"textAlign":"left","verticalAlign":"top","strokeColor":"#64748b","roughness":0},
+    {"type":"line","id":"mid","x":800,"y":92,"width":0,"height":720,"points":[[0,0],[0,720]],"strokeColor":"#64748b","strokeWidth":1,"strokeStyle":"dashed","roughness":0},
+
+    {"type":"text","id":"l_a1","x":220,"y":172,"width":130,"height":54,"text":"hide payload\nin memory\nmemfd_create","fontSize":14,"fontFamily":3,"textAlign":"center","verticalAlign":"top","strokeColor":"#b91c1c","roughness":0},
+    {"type":"text","id":"l_a2","x":355,"y":172,"width":130,"height":54,"text":"open new\nconnection\nsocket","fontSize":14,"fontFamily":3,"textAlign":"center","verticalAlign":"top","strokeColor":"#b91c1c","roughness":0},
+    {"type":"text","id":"l_a3","x":490,"y":172,"width":130,"height":54,"text":"read\n/etc/passwd\nopenat","fontSize":14,"fontFamily":3,"textAlign":"center","verticalAlign":"top","strokeColor":"#b91c1c","roughness":0},
+    {"type":"text","id":"l_a4","x":625,"y":172,"width":130,"height":54,"text":"normal\nweb request\nopenat","fontSize":14,"fontFamily":3,"textAlign":"center","verticalAlign":"top","strokeColor":"#047857","roughness":0},
+
+    {"type":"rectangle","id":"l_b1","x":40,"y":290,"width":720,"height":70,"strokeColor":"#1e3a5f","backgroundColor":"#93c5fd","fillStyle":"solid","strokeWidth":2,"roughness":0},
+    {"type":"text","id":"l_b1t","x":54,"y":303,"width":170,"height":44,"text":"1 Outer seccomp\nwhole container","fontSize":16,"fontFamily":3,"textAlign":"left","verticalAlign":"top","strokeColor":"#374151","roughness":0},
+    {"type":"rectangle","id":"l_b2","x":40,"y":410,"width":720,"height":70,"strokeColor":"#1e3a5f","backgroundColor":"#93c5fd","fillStyle":"solid","strokeWidth":2,"roughness":0},
+    {"type":"text","id":"l_b2t","x":54,"y":423,"width":170,"height":44,"text":"2 Inner seccomp\nserving phase","fontSize":16,"fontFamily":3,"textAlign":"left","verticalAlign":"top","strokeColor":"#374151","roughness":0},
+    {"type":"rectangle","id":"l_b3","x":40,"y":530,"width":720,"height":70,"strokeColor":"#1e3a5f","backgroundColor":"#93c5fd","fillStyle":"solid","strokeWidth":2,"roughness":0},
+    {"type":"text","id":"l_b3t","x":54,"y":543,"width":170,"height":44,"text":"3 Landlock\nfiles, TCP ports","fontSize":16,"fontFamily":3,"textAlign":"left","verticalAlign":"top","strokeColor":"#374151","roughness":0},
+    {"type":"rectangle","id":"l_k","x":40,"y":650,"width":720,"height":64,"strokeColor":"#1e3a5f","backgroundColor":"#dbeafe","fillStyle":"solid","strokeWidth":2,"roughness":0},
+    {"type":"text","id":"l_kt","x":54,"y":672,"width":160,"height":20,"text":"Linux kernel","fontSize":16,"fontFamily":3,"textAlign":"left","verticalAlign":"top","strokeColor":"#374151","roughness":0},
+
+    {"type":"arrow","id":"l_r1","x":285,"y":238,"width":0,"height":50,"points":[[0,0],[0,50]],"strokeColor":"#dc2626","strokeWidth":3,"roughness":0,"endArrowhead":"arrow"},
+    {"type":"arrow","id":"l_r2","x":420,"y":238,"width":0,"height":170,"points":[[0,0],[0,170]],"strokeColor":"#dc2626","strokeWidth":3,"roughness":0,"endArrowhead":"arrow"},
+    {"type":"arrow","id":"l_r3","x":555,"y":238,"width":0,"height":290,"points":[[0,0],[0,290]],"strokeColor":"#dc2626","strokeWidth":3,"roughness":0,"endArrowhead":"arrow"},
+    {"type":"arrow","id":"l_r4","x":690,"y":238,"width":0,"height":410,"points":[[0,0],[0,410]],"strokeColor":"#047857","strokeWidth":3,"roughness":0,"endArrowhead":"arrow"},
+
+    {"type":"rectangle","id":"l_s1","x":235,"y":307,"width":100,"height":36,"strokeColor":"#047857","backgroundColor":"#a7f3d0","fillStyle":"solid","strokeWidth":2,"roughness":0},
+    {"type":"text","id":"l_s1t","x":235,"y":316,"width":100,"height":18,"text":"BLOCKED","fontSize":14,"fontFamily":3,"textAlign":"center","verticalAlign":"middle","strokeColor":"#374151","roughness":0},
+    {"type":"rectangle","id":"l_s2","x":370,"y":427,"width":100,"height":36,"strokeColor":"#047857","backgroundColor":"#a7f3d0","fillStyle":"solid","strokeWidth":2,"roughness":0},
+    {"type":"text","id":"l_s2t","x":370,"y":436,"width":100,"height":18,"text":"BLOCKED","fontSize":14,"fontFamily":3,"textAlign":"center","verticalAlign":"middle","strokeColor":"#374151","roughness":0},
+    {"type":"rectangle","id":"l_s3","x":505,"y":547,"width":100,"height":36,"strokeColor":"#047857","backgroundColor":"#a7f3d0","fillStyle":"solid","strokeWidth":2,"roughness":0},
+    {"type":"text","id":"l_s3t","x":505,"y":556,"width":100,"height":18,"text":"BLOCKED","fontSize":14,"fontFamily":3,"textAlign":"center","verticalAlign":"middle","strokeColor":"#374151","roughness":0},
+    {"type":"text","id":"l_ok","x":640,"y":673,"width":100,"height":18,"text":"HTTP 200","fontSize":15,"fontFamily":3,"textAlign":"center","verticalAlign":"middle","strokeColor":"#047857","roughness":0},
+
+    {"type":"text","id":"r_a1","x":1020,"y":172,"width":130,"height":54,"text":"hide payload\nin memory\nmemfd_create","fontSize":14,"fontFamily":3,"textAlign":"center","verticalAlign":"top","strokeColor":"#b91c1c","roughness":0},
+    {"type":"text","id":"r_a2","x":1155,"y":172,"width":130,"height":54,"text":"open new\nconnection\nsocket","fontSize":14,"fontFamily":3,"textAlign":"center","verticalAlign":"top","strokeColor":"#b91c1c","roughness":0},
+    {"type":"text","id":"r_a3","x":1290,"y":172,"width":130,"height":54,"text":"read\n/etc/passwd\nopenat","fontSize":14,"fontFamily":3,"textAlign":"center","verticalAlign":"top","strokeColor":"#b91c1c","roughness":0},
+    {"type":"text","id":"r_a4","x":1425,"y":172,"width":130,"height":54,"text":"normal\nweb request\nopenat","fontSize":14,"fontFamily":3,"textAlign":"center","verticalAlign":"top","strokeColor":"#047857","roughness":0},
+
+    {"type":"rectangle","id":"r_b1","x":840,"y":290,"width":720,"height":70,"strokeColor":"#1e3a5f","backgroundColor":"#93c5fd","fillStyle":"solid","strokeWidth":2,"roughness":0},
+    {"type":"text","id":"r_b1t","x":854,"y":303,"width":170,"height":44,"text":"1 Seccomp\nwhole container","fontSize":16,"fontFamily":3,"textAlign":"left","verticalAlign":"top","strokeColor":"#374151","roughness":0},
+    {"type":"rectangle","id":"r_b2","x":840,"y":410,"width":720,"height":70,"strokeColor":"#64748b","backgroundColor":"transparent","fillStyle":"solid","strokeWidth":1,"strokeStyle":"dashed","roughness":0},
+    {"type":"text","id":"r_b2t","x":854,"y":423,"width":190,"height":44,"text":"no separate\nserving phase","fontSize":16,"fontFamily":3,"textAlign":"left","verticalAlign":"top","strokeColor":"#64748b","roughness":0},
+    {"type":"rectangle","id":"r_b3","x":840,"y":530,"width":720,"height":70,"strokeColor":"#64748b","backgroundColor":"transparent","fillStyle":"solid","strokeWidth":1,"strokeStyle":"dashed","roughness":0},
+    {"type":"text","id":"r_b3t","x":854,"y":543,"width":190,"height":44,"text":"seccomp cannot\nsee file paths","fontSize":16,"fontFamily":3,"textAlign":"left","verticalAlign":"top","strokeColor":"#64748b","roughness":0},
+    {"type":"rectangle","id":"r_k","x":840,"y":650,"width":720,"height":64,"strokeColor":"#1e3a5f","backgroundColor":"#dbeafe","fillStyle":"solid","strokeWidth":2,"roughness":0},
+    {"type":"text","id":"r_kt","x":854,"y":672,"width":160,"height":20,"text":"Linux kernel","fontSize":16,"fontFamily":3,"textAlign":"left","verticalAlign":"top","strokeColor":"#374151","roughness":0},
+
+    {"type":"arrow","id":"r_r1","x":1085,"y":238,"width":0,"height":50,"points":[[0,0],[0,50]],"strokeColor":"#dc2626","strokeWidth":3,"roughness":0,"endArrowhead":"arrow"},
+    {"type":"arrow","id":"r_r2","x":1220,"y":238,"width":0,"height":410,"points":[[0,0],[0,410]],"strokeColor":"#dc2626","strokeWidth":3,"roughness":0,"endArrowhead":"arrow"},
+    {"type":"arrow","id":"r_r3","x":1355,"y":238,"width":0,"height":410,"points":[[0,0],[0,410]],"strokeColor":"#dc2626","strokeWidth":3,"roughness":0,"endArrowhead":"arrow"},
+    {"type":"arrow","id":"r_r4","x":1490,"y":238,"width":0,"height":410,"points":[[0,0],[0,410]],"strokeColor":"#047857","strokeWidth":3,"roughness":0,"endArrowhead":"arrow"},
+
+    {"type":"rectangle","id":"r_s1","x":1035,"y":307,"width":100,"height":36,"strokeColor":"#047857","backgroundColor":"#a7f3d0","fillStyle":"solid","strokeWidth":2,"roughness":0},
+    {"type":"text","id":"r_s1t","x":1035,"y":316,"width":100,"height":18,"text":"BLOCKED","fontSize":14,"fontFamily":3,"textAlign":"center","verticalAlign":"middle","strokeColor":"#374151","roughness":0},
+    {"type":"rectangle","id":"r_s2","x":1170,"y":664,"width":100,"height":36,"strokeColor":"#b91c1c","backgroundColor":"#fecaca","fillStyle":"solid","strokeWidth":2,"roughness":0},
+    {"type":"text","id":"r_s2t","x":1170,"y":673,"width":100,"height":18,"text":"ALLOWED","fontSize":14,"fontFamily":3,"textAlign":"center","verticalAlign":"middle","strokeColor":"#b91c1c","roughness":0},
+    {"type":"rectangle","id":"r_s3","x":1305,"y":664,"width":100,"height":36,"strokeColor":"#b91c1c","backgroundColor":"#fecaca","fillStyle":"solid","strokeWidth":2,"roughness":0},
+    {"type":"text","id":"r_s3t","x":1305,"y":673,"width":100,"height":18,"text":"ALLOWED","fontSize":14,"fontFamily":3,"textAlign":"center","verticalAlign":"middle","strokeColor":"#b91c1c","roughness":0},
+    {"type":"text","id":"r_ok","x":1440,"y":673,"width":100,"height":18,"text":"HTTP 200","fontSize":15,"fontFamily":3,"textAlign":"center","verticalAlign":"middle","strokeColor":"#047857","roughness":0},
+
+    {"type":"text","id":"l_x","x":40,"y":740,"width":720,"height":66,"text":"Also offers\n+ PR check that points a new syscall to its source line\n+ Z3 check of the generated filter","fontSize":16,"fontFamily":3,"textAlign":"left","verticalAlign":"top","strokeColor":"#1e3a5f","roughness":0},
+    {"type":"text","id":"r_x","x":840,"y":740,"width":720,"height":66,"text":"Also offer\n+ SPO: SELinux and AppArmor profiles, K8s operator\n+ Kubescape: threat detection, image scanning","fontSize":16,"fontFamily":3,"textAlign":"left","verticalAlign":"top","strokeColor":"#1e3a5f","roughness":0},
+    {"type":"text","id":"foot","x":40,"y":836,"width":1520,"height":18,"text":"Scope: recorded seccomp profiles for nginx 1.18.0. The other tools' non-seccomp features (such as SPO's AppArmor and SELinux) were not tested.","fontSize":14,"fontFamily":3,"textAlign":"left","verticalAlign":"top","strokeColor":"#64748b","roughness":0}
+  ],
+  "appState": {"viewBackgroundColor": "#ffffff", "gridSize": 20},
+  "files": {}
+}
