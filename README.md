@@ -1,3 +1,5 @@
+https://github.com/user-attachments/assets/fa5d94be-2ac5-47f6-a6d0-7d1e721e607c
+
 # SandSmith
 
 SandSmith 是 Linux syscall 行為分析與 seccomp 加固工具。透過正常 workload 錄製程式的啟動與服務階段，產生容器層及 runtime 層規則，並以 CI 檢查版本間的 syscall 權限變動。
