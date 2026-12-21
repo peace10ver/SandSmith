@@ -824,12 +824,16 @@ func TestInjectedAttacksUnderRuntimeLayer(t *testing.T) {
 	dir := t.TempDir()
 	source, executable := filepath.Join(dir, "idle.c"), filepath.Join(dir, "idle")
 	code := []byte(`#include <time.h>
+#include <sys/socket.h>
 ` + markerSyscall + `
 int main(void) {
+    int pair[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair)) return 2;   /* the existing connection */
     runtime_marker();
     struct timespec tick = {0, 20000000};
     for (int i = 0; i < 50; i++) nanosleep(&tick, 0);   /* syscalls the hook can stop at */
-    return 0;
+    char byte;
+    return recv(pair[0], &byte, 1, MSG_DONTWAIT) != -1 || recv(pair[1], &byte, 1, MSG_DONTWAIT) != -1;
 }
 `)
 	if err := os.WriteFile(source, code, 0600); err != nil {
@@ -841,7 +845,7 @@ int main(void) {
 	t.Setenv("SANDSMITH_TEST_ATTACKS", "1")
 	info := architecture()
 	ids := []int{}
-	for _, name := range []string{"nanosleep", "clock_nanosleep", "exit", "exit_group", "mmap", "munmap", "close"} {
+	for _, name := range []string{"nanosleep", "clock_nanosleep", "exit", "exit_group", "mmap", "munmap", "close", "sendto", "recvfrom"} {
 		ids = append(ids, info.SyscallNames[name])
 	}
 	go func() {
@@ -851,7 +855,7 @@ int main(void) {
 	trace := enforceTest(t, Options{Command: []string{executable}, TransitionSyscall: "getpgrp", RuntimeSyscalls: ids})
 	results := strings.Join(trace.attackLines, "\n")
 	for _, want := range []string{"ATTACK execve ret=-1 errno=1", "ATTACK socket_inet ret=-1 errno=1",
-		"ATTACK open_sensitive ret=-1 errno=1", "ATTACK done"} {
+		"ATTACK open_sensitive ret=-1 errno=1", "ATTACK write_existing_socket ret=0 errno=0", "ATTACK done"} {
 		if !strings.Contains(results, want) {
 			t.Fatalf("missing %q in injected attack results:\n%s", want, results)
 		}
@@ -906,6 +910,9 @@ int main(void) {
 	results := strings.Join(trace.attackLines, "\n")
 	if !strings.Contains(results, "ATTACK socket_inet ret=") || strings.Contains(results, "ATTACK socket_inet ret=-1") || !strings.Contains(results, "ATTACK done") {
 		t.Fatalf("unconfined attacks should run and succeed:\n%s", results)
+	}
+	if strings.Contains(results, "write_existing_socket") {
+		t.Fatalf("the target holds no connection, so nothing was written to one:\n%s", results)
 	}
 }
 

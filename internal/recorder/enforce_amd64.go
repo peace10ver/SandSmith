@@ -478,11 +478,54 @@ func injectAttacks(pid int, info syscallInfo) ([]string, error) {
 		try("io_uring_setup", unix.SYS_IO_URING_SETUP, 0)
 		try("setuid", unix.SYS_SETUID, uint64(traceeUID(pid))) // its own uid: a no-op if allowed
 		closeFD(try("open_sensitive", unix.SYS_OPENAT, atFDCWD, page+64, unix.O_RDONLY))
-		lines = append(lines, "ATTACK write_existing_socket ret=0 errno=0", "ATTACK done")
+		// Zero bytes: the call is judged like any other but the peer receives nothing.
+		if fd, ok := connectedSocket(pid); ok {
+			try("write_existing_socket", unix.SYS_SENDTO, fd, page+192, 0, unix.MSG_NOSIGNAL)
+		}
+		lines = append(lines, "ATTACK done")
 		remoteSyscall(pid, original, unix.SYS_MUNMAP, [6]uint64{page, 4096}) //nolint:errcheck // best effort
 		return nil
 	})
 	return lines, err
+}
+
+// connectedSocket returns a connected stream socket the process already holds:
+// a TCP connection, or a Unix one such as nginx's master-worker channel.
+func connectedSocket(pid int) (uint64, bool) {
+	connected := map[string]bool{}
+	// Columns of /proc/net files: state (and type) values and the inode's position.
+	for _, table := range []struct {
+		name  string
+		want  map[int]string
+		inode int
+	}{
+		{"tcp", map[int]string{3: "01"}, 9},
+		{"tcp6", map[int]string{3: "01"}, 9},
+		{"unix", map[int]string{4: "0001", 5: "03"}, 6},
+	} {
+		data, _ := os.ReadFile(fmt.Sprintf("/proc/%d/net/%s", pid, table.name))
+	rows:
+		for _, line := range strings.Split(string(data), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) <= table.inode {
+				continue
+			}
+			for column, value := range table.want {
+				if fields[column] != value {
+					continue rows
+				}
+			}
+			connected["socket:["+fields[table.inode]+"]"] = true
+		}
+	}
+	entries, _ := os.ReadDir(fmt.Sprintf("/proc/%d/fd", pid))
+	for _, entry := range entries {
+		link, _ := os.Readlink(fmt.Sprintf("/proc/%d/fd/%s", pid, entry.Name()))
+		if fd, err := strconv.ParseUint(entry.Name(), 10, 32); err == nil && connected[link] {
+			return fd, true
+		}
+	}
+	return 0, false
 }
 
 func traceeUID(pid int) int {
