@@ -18,6 +18,7 @@ import (
 func run() error {
 	path := flag.String("runtime-profile", "", "exported runtime JSON")
 	transition := flag.String("transition-syscall", "", "the run's transition syscall, which always notifies")
+	forkClone := flag.Bool("allow-from-clone", false, "an --allow-from function lists clone: the supervisor judges forks")
 	flag.Parse()
 	if *path == "" {
 		return fmt.Errorf("--runtime-profile is required")
@@ -54,13 +55,18 @@ func run() error {
 		}
 		notify = append(notify, number)
 	}
+	var fork []byte // injected into each process that starts serving
+	if !*forkClone {
+		fork = recorder.ForkFilterBytes()
+	}
 	return json.NewEncoder(os.Stdout).Encode(struct {
 		Program        []byte         `json:"program"`
+		ForkFilter     []byte         `json:"fork_filter,omitempty"`
 		Allowlist      []int          `json:"allowlist"`
 		SocketFamilies []int          `json:"socket_families"`
 		Notify         []int          `json:"notify"`
 		Syscalls       map[string]int `json:"syscalls"`
-	}{recorder.RuntimeFilterBytes(numbers, families, notify), numbers, families, notify, info.SyscallNames})
+	}{recorder.RuntimeFilterBytes(numbers, families, notify, !*forkClone), fork, numbers, families, notify, info.SyscallNames})
 }
 
 func main() {

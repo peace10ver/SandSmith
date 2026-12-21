@@ -796,8 +796,11 @@ int main(int argc, char **argv) {         /* data dir, configuration file, secre
 }
 
 // RuntimeTestBase is enough for the fixture's serving phase without any path call.
+// rseq and set_robust_list: a thread may start running only after the
+// transition, and glibc aborts when its rseq registration fails (RuntimeBase
+// has both); restart_syscall: a sleep interrupted by the injection resumes.
 var RuntimeTestBase = []string{"write", "exit", "exit_group", "futex", "nanosleep", "clock_nanosleep",
-	"munmap", "madvise", "rt_sigprocmask", "mmap", "mprotect"}
+	"munmap", "madvise", "rt_sigprocmask", "mmap", "mprotect", "rseq", "set_robust_list", "restart_syscall"}
 
 func TestInjectedAttacksUnderRuntimeLayer(t *testing.T) {
 	if runtime.GOARCH != "amd64" {
@@ -892,5 +895,26 @@ int main(void) {
 	results := strings.Join(trace.attackLines, "\n")
 	if !strings.Contains(results, "ATTACK socket_inet ret=") || strings.Contains(results, "ATTACK socket_inet ret=-1") || !strings.Contains(results, "ATTACK done") {
 		t.Fatalf("unconfined attacks should run and succeed:\n%s", results)
+	}
+}
+
+func TestRuleDir(t *testing.T) {
+	for _, c := range []struct {
+		path, want string
+		write, ok  bool
+	}{
+		{"/bench/www/index.html", "/bench/www", false, true},
+		{"/etc/localtime", "/etc/localtime", false, true}, // not /etc: that would expose /etc/passwd
+		{"/etc/ssl/certs/ca.pem", "/etc/ssl/certs", false, true},
+		{"/etc/app.conf.tmp", "/etc", true, true},
+		{"/dev/null", "/dev/null", true, true},
+		{"/proc/self/stat", "/proc/self", false, true},
+		{"/proc/1/stat", "", false, false},
+		{"/data", "", true, false},
+	} {
+		got, ok := ruleDir(c.path, c.write)
+		if got != c.want || ok != c.ok {
+			t.Errorf("ruleDir(%q, %v) = %q, %v; want %q, %v", c.path, c.write, got, ok, c.want, c.ok)
+		}
 	}
 }

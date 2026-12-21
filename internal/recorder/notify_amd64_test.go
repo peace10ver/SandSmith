@@ -3,7 +3,13 @@
 package recorder
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -52,5 +58,91 @@ func TestColorAttack(t *testing.T) {
 		if got := colorAttack(line, false); got != line {
 			t.Errorf("uncolored %q changed to %q", line, got)
 		}
+	}
+}
+
+func TestExitingThread(t *testing.T) {
+	if exiting(os.Getpid()) {
+		t.Fatal("a running process counts as exiting")
+	}
+	cmd := exec.Command("true")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid := cmd.Process.Pid
+	for deadline := time.Now().Add(5 * time.Second); !exiting(pid); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) { // unreaped, the child stays a zombie
+			t.Fatal("an exited child is not reported as exiting")
+		}
+	}
+	cmd.Wait() //nolint:errcheck
+	if !exiting(pid) {
+		t.Fatal("a reaped process is not reported as exiting")
+	}
+}
+
+func TestHoldWhileConfining(t *testing.T) {
+	sv := &supervisor{held: map[int][]seccompNotif{7: {}}}
+	if sv.hold(8, seccompNotif{ID: 1}) {
+		t.Fatal("held a call from a process that is not being confined")
+	}
+	if !sv.hold(7, seccompNotif{ID: 2}) || !sv.hold(7, seccompNotif{ID: 3}) {
+		t.Fatal("served a call while its process is being confined")
+	}
+	if got := sv.held[7]; len(got) != 2 || got[0].ID != 2 || got[1].ID != 3 {
+		t.Fatalf("held = %+v", got)
+	}
+}
+
+func TestIOWorkerStat(t *testing.T) {
+	// /proc/<tid>/stat of an iou-wrk thread (flags 0x40400050 has PF_IO_WORKER 0x10) and of a normal thread.
+	worker := "355 (iou-wrk-351) S 1 14 14 0 -1 1077936208 0 0 0 0"
+	thread := "351 (mariadbd) S 1 14 14 0 -1 1077936192 0 0 0 0"
+	if !ioWorkerStat(worker) || ioWorkerStat(thread) || ioWorkerStat("") {
+		t.Fatal("PF_IO_WORKER misread")
+	}
+}
+
+func TestExecLockTree(t *testing.T) {
+	// 10 is the target, 11 its worker, 12 the worker's child; 20 is outside.
+	parent := map[int]int{10: 5, 11: 10, 12: 11, 20: 1, 5: 1}
+	if got := treeOf(10, parent); !slices.Equal(got, []int{10, 11, 12}) {
+		t.Fatalf("treeOf = %v", got)
+	}
+	if got := elfInterpreter("/proc/self/exe"); got != "" { // the test binary is static (CGO off) or dynamic
+		if _, err := os.Stat(got); err != nil {
+			t.Fatalf("interpreter %q: %v", got, err)
+		}
+	}
+	if got := elfInterpreter("/bin/sh"); !strings.Contains(got, "ld-linux") {
+		t.Fatalf("interpreter of /bin/sh = %q", got)
+	}
+	script := filepath.Join(t.TempDir(), "s")
+	if err := os.WriteFile(script, []byte("#!/bin/sh -e\necho\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if scriptInterpreter(script) != "/bin/sh" || scriptInterpreter("/bin/sh") != "" {
+		t.Fatalf("scriptInterpreter = %q %q", scriptInterpreter(script), scriptInterpreter("/bin/sh"))
+	}
+	sv := &supervisor{allowed: map[int]bool{}}
+	if !sv.needsExecLock() {
+		t.Fatal("no exec lock without a recorded exec")
+	}
+	sv.allowed[unix.SYS_EXECVE] = true
+	if sv.needsExecLock() {
+		t.Fatal("exec lock although training saw an exec while serving")
+	}
+}
+
+func TestWritableCode(t *testing.T) {
+	jvm := "7a600d400000-7a600da60000 rwxp 00000000 00:00 0 \n" +
+		"55d1c0000000-55d1c0021000 r-xp 00000000 08:01 12 /usr/bin/node\n" +
+		"7a6014000000-7a6014021000 rw-p 00000000 00:00 0\n"
+	beam := "7530395ff000-75303b5ff000 rw-s 00000000 00:01 149459 /memfd:vmem (deleted)\n" +
+		"75303b5ff000-75303d5ff000 r-xs 00000000 00:01 149459 /memfd:vmem (deleted)\n"
+	plain := "55d1c0000000-55d1c0021000 r-xp 00000000 08:01 12 /usr/sbin/nginx\n" +
+		"7f0000000000-7f0000001000 rw-s 00000000 00:05 77 /dev/zero (deleted)\n"
+	if writableCode(jvm) != 1 || writableCode(beam) != 1 || writableCode(plain) != 0 {
+		t.Fatalf("writableCode = %d %d %d", writableCode(jvm), writableCode(beam), writableCode(plain))
 	}
 }

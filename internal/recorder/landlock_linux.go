@@ -12,9 +12,12 @@ import (
 // FilePaths are directories a program used: Write holds directories it
 // created, wrote or removed files in (any phase), Read holds directories it
 // read files from while serving. The launcher turns them into Landlock rules.
+// Exec holds programs that processes not serving executed once serving had
+// begun (RabbitMQ's disk monitor runs df); the exec lock lets them run.
 type FilePaths struct {
 	Write []string `json:"write"`
 	Read  []string `json:"read"`
+	Exec  []string `json:"exec,omitempty"`
 }
 
 // LandlockPathCalls join the runtime allowlist when Landlock confines paths:
@@ -110,43 +113,75 @@ func recordPath(paths *FilePaths, pid, tgid int, name string, args [6]uint64, ru
 	if !write && !runtime {
 		return // init reads (libraries, configuration) are not needed while serving
 	}
-	path := readString(pid, args[op.path])
+	path := tracePath(pid, args, op.dirfd, op.path)
 	if path == "" {
 		return
 	}
-	if !filepath.IsAbs(path) {
-		base := fmt.Sprintf("/proc/%d/cwd", pid)
-		if op.dirfd >= 0 && int32(args[op.dirfd]) != unix.AT_FDCWD {
-			base = fmt.Sprintf("/proc/%d/fd/%d", pid, int32(args[op.dirfd]))
-		}
-		resolved, err := os.Readlink(base)
-		if err != nil {
-			return
-		}
-		path = filepath.Join(resolved, path)
-	}
-	path = filepath.Clean(path)
 	for _, own := range []int{tgid, pid} { // the rule is opened inside the tracee, where /proc/self is itself
 		if prefix := fmt.Sprintf("/proc/%d/", own); strings.HasPrefix(path, prefix) {
 			path = "/proc/self/" + strings.TrimPrefix(path, prefix)
 		}
 	}
-	dir := filepath.Dir(path)
-	switch {
-	case strings.HasPrefix(path, "/dev/shm/") || strings.HasPrefix(path, "/dev/mqueue/"):
-		// tmpfs directories with per-run names (PostgreSQL.<random>): keep the directory
-	case strings.HasPrefix(path, "/dev/"):
-		dir = path // a device node, not the whole /dev
-	case strings.HasPrefix(path, "/proc/self/") && !write:
-		// own process state (cgroup, maps, stat); never writable: /proc/self/mem would bypass W^X
-	case dir == "/" || strings.HasPrefix(path, "/proc/") || strings.HasPrefix(path, "/sys/"):
-		return // too broad, another process, or kernel state
+	dir, ok := ruleDir(path, write)
+	if !ok {
+		return
 	}
 	if write {
 		paths.Write = insertSortedString(paths.Write, dir)
 	} else {
 		paths.Read = insertSortedString(paths.Read, dir)
 	}
+}
+
+// recordExec files the program an execve or execveat runs.
+func recordExec(paths *FilePaths, pid int, name string, args [6]uint64) {
+	dirfd, index := -1, 0
+	if name == "execveat" {
+		dirfd, index = 0, 1
+	}
+	path := tracePath(pid, args, dirfd, index)
+	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() { // not a failed PATH lookup
+		paths.Exec = insertSortedString(paths.Exec, path)
+	}
+}
+
+// tracePath reads a path argument and makes it absolute; "" if unreadable.
+func tracePath(pid int, args [6]uint64, dirfd, index int) string {
+	path := readString(pid, args[index])
+	if path == "" {
+		return ""
+	}
+	if !filepath.IsAbs(path) {
+		base := fmt.Sprintf("/proc/%d/cwd", pid)
+		if dirfd >= 0 && int32(args[dirfd]) != unix.AT_FDCWD {
+			base = fmt.Sprintf("/proc/%d/fd/%d", pid, int32(args[dirfd]))
+		}
+		resolved, err := os.Readlink(base)
+		if err != nil {
+			return ""
+		}
+		path = filepath.Join(resolved, path)
+	}
+	return filepath.Clean(path)
+}
+
+// ruleDir is the path a Landlock rule grants for one access: usually the
+// parent directory, so content files that training did not touch still work.
+func ruleDir(path string, write bool) (string, bool) {
+	dir := filepath.Dir(path)
+	switch {
+	case strings.HasPrefix(path, "/dev/shm/") || strings.HasPrefix(path, "/dev/mqueue/"):
+		// tmpfs directories with per-run names (PostgreSQL.<random>): keep the directory
+	case strings.HasPrefix(path, "/dev/"):
+		dir = path // a device node, not the whole /dev
+	case dir == "/etc" && !write:
+		dir = path // a file read while serving (localtime, resolv.conf), not passwd and the rest of /etc
+	case strings.HasPrefix(path, "/proc/self/") && !write:
+		// own process state (cgroup, maps, stat); never writable: /proc/self/mem would bypass W^X
+	case dir == "/" || strings.HasPrefix(path, "/proc/") || strings.HasPrefix(path, "/sys/"):
+		return "", false // too broad, another process, or kernel state
+	}
+	return dir, true
 }
 
 // readString reads a NUL-terminated string from tracee memory. Chunks stop at

@@ -255,6 +255,10 @@ func (s *session) syscallStop(pid int, t *task) error {
 		phase := "init"
 		if inRuntime {
 			phase = "runtime"
+		} else if s.phase == "runtime" && (name == "execve" || name == "execveat") {
+			// a process still initializing (a helper, a logger restart) runs it
+			// under the exec lock, not under the runtime allowlist
+			recordExec(s.trace.Paths, pid, name, info.Arguments)
 		}
 		s.addEvent(phase, number, name, s.frames(pid, t, info))
 		recordPath(s.trace.Paths, pid, t.tgid, name, info.Arguments, inRuntime)

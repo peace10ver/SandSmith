@@ -4,6 +4,7 @@
 |---|---|
 | [test-set.md](test-set.md) | 新增 13 支 target、26 個 release 與固定測試材料，workload 切分及接入規劃 |
 | [testing.md](testing.md) | 測試總覽、最新評測結果、誤擋的修正、執行方式 |
+| [security-tests.md](security-tests.md) | 真實漏洞重現、自我攻擊找到並修好的繞過方式、剩下的限制 |
 | [static-analysis.md](static-analysis.md) | SysPart 實測、少見但必要的 syscall、`--allow-from` |
 | [go-recorder.md](go-recorder.md) | Go recorder / explainer / exporter 的用法與兩層 seccomp 的運作方式 |
 | [spoc-benchmark.md](spoc-benchmark.md) | 競品 spoc 的錄製（需要 sudo）與評測 |

@@ -2,6 +2,7 @@
 """Privileged SPO recording stage. Evaluation is performed separately as a normal user."""
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -24,7 +25,7 @@ VARIANTS = {"default": "spoc", "raw": "spoc-raw"}
 PROFILE_PATH = "/tmp/sandsmith-spoc-profile.json"
 
 
-def container_command(name, image, binary, command, variant):
+def container_command(name, image, binary, command, variant, extra=(), home=None):
     args = [
         "run", "-d", "--name", name, "--pid=host", "--user=0:0",
         "--cap-drop=ALL", "--security-opt=seccomp=unconfined",
@@ -37,6 +38,7 @@ def container_command(name, image, binary, command, variant):
     ]
     for cap in RECORDER_CAPS:
         args.extend(["--cap-add", cap])
+    args.extend(extra)  # the workload's fixture options (config mounts, upstream addresses)
     # lighttpd reopens /dev/stderr rather than only using its inherited fd.
     # Match the ownership of a container started directly as UID 65534,
     # before spoc begins recording or drops the child's credentials.
@@ -46,8 +48,15 @@ def container_command(name, image, binary, command, variant):
                  "--output-file", PROFILE_PATH])
     if variant == "raw":
         args.append("--no-base-syscalls")
+    if home:  # spoc's privilege drop sets nobody's HOME; keep the image's, as docker run --user does
+        command = ["/usr/bin/env", f"HOME={home}", *command]
     args.extend(["--", *command])
     return args
+
+
+def image_home(image):
+    env = docker("image", "inspect", "--format", "{{range .Config.Env}}{{println .}}{{end}}", image).stdout
+    return next((line[5:] for line in env.splitlines() if line.startswith("HOME=")), None)
 
 
 def record(image, command, workload, binary, variant, iterations, directory):
@@ -60,8 +69,11 @@ def record(image, command, workload, binary, variant, iterations, directory):
     success = False
     messages = []
     start = time.perf_counter()
+    stack = contextlib.ExitStack()
     try:
-        docker(*container_command(name, image, binary, command, variant), timeout=60)
+        fixture = getattr(workload, "fixture", None)
+        extra = stack.enter_context(fixture(name)) if fixture is not None else ()
+        docker(*container_command(name, image, binary, command, variant, extra, image_home(image)), timeout=60)
         started = True
         port = wait_ready(name, workload, timeout=60)
         ready = time.perf_counter()
@@ -103,6 +115,7 @@ def record(image, command, workload, binary, variant, iterations, directory):
                 messages.append(f"Container cleanup: {exc}")
             log_path.write_text("\n".join(messages))
             temporary.unlink(missing_ok=True)
+            stack.close()
 
 
 def get_owner():

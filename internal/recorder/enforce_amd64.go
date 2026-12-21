@@ -121,7 +121,11 @@ func allowNumber(number int) []unix.SockFilter {
 // serving-phase calls. Calls in notify always go to the supervisor (the
 // transition syscall, so it sees every process cross it, and execve). Each
 // syscall has a local two-instruction match, avoiding jump-length limits.
-func RuntimeFilterBytes(numbers, socketFamilies, notify []int) []byte {
+// With forkInKernel, clone passes here for every process: forks by processes
+// still initializing (a master respawning workers) then never wait for the
+// supervisor, where a signal could fail them with EINTR, and ForkFilterBytes,
+// injected into each process that starts serving, denies its forks instead.
+func RuntimeFilterBytes(numbers, socketFamilies, notify []int, forkInKernel bool) []byte {
 	const rest = unix.SECCOMP_RET_USER_NOTIF
 	instructions := []unix.SockFilter{
 		{Code: unix.BPF_LD | unix.BPF_W | unix.BPF_ABS, K: 4},
@@ -169,6 +173,10 @@ func RuntimeFilterBytes(numbers, socketFamilies, notify []int) []byte {
 				unix.SockFilter{Code: unix.BPF_RET | unix.BPF_K, K: rest},
 				unix.SockFilter{Code: unix.BPF_RET | unix.BPF_K, K: unix.SECCOMP_RET_ALLOW})
 		case unix.SYS_CLONE:
+			if forkInKernel {
+				instructions = append(instructions, allowNumber(number)...)
+				break
+			}
 			// Threads only: a thread shares this process; creating a new
 			// process (no CLONE_THREAD) goes to the supervisor.
 			instructions = append(instructions, argGuard(number, 0, unix.CLONE_THREAD, true, rest)...)
@@ -177,6 +185,19 @@ func RuntimeFilterBytes(numbers, socketFamilies, notify []int) []byte {
 		}
 	}
 	instructions = append(instructions, unix.SockFilter{Code: unix.BPF_RET | unix.BPF_K, K: rest})
+	return filterBytes(instructions)
+}
+
+// ForkFilterBytes denies a serving process new processes in the kernel:
+// clone without CLONE_THREAD fails with EPERM, everything else is left to
+// the filters below. Its children inherit it.
+func ForkFilterBytes() []byte {
+	instructions := []unix.SockFilter{{Code: unix.BPF_LD | unix.BPF_W | unix.BPF_ABS, K: 0}}
+	instructions = append(instructions, argGuard(unix.SYS_CLONE, 0, unix.CLONE_THREAD, true, unix.SECCOMP_RET_ERRNO|uint32(unix.EPERM))...)
+	return filterBytes(append(instructions, unix.SockFilter{Code: unix.BPF_RET | unix.BPF_K, K: unix.SECCOMP_RET_ALLOW}))
+}
+
+func filterBytes(instructions []unix.SockFilter) []byte {
 	data := make([]byte, 8*len(instructions))
 	for i, ins := range instructions {
 		off := 8 * i
@@ -189,61 +210,100 @@ func RuntimeFilterBytes(numbers, socketFamilies, notify []int) []byte {
 
 // installLandlock confines one thread (Landlock is per thread) to the rules.
 func installLandlock(pid int, info syscallInfo, rules []landlockRule, handled uint64) error {
+	return installConfinement(pid, info, rules, handled, nil)
+}
+
+// installConfinement confines one thread: Landlock rules unless rules is
+// nil, then the seccomp filter unless filter is nil.
+func installConfinement(pid int, info syscallInfo, rules []landlockRule, handled uint64, filter []byte) error {
 	return inject(pid, info, func(original unix.PtraceRegs) error {
-		// Layout: ruleset attr (8), then per rule a packed path_beneath_attr (12) and the path.
-		data := make([]byte, 8)
-		binary.LittleEndian.PutUint64(data, handled)
-		offsets := make([]int, len(rules))
-		for i, rule := range rules {
-			offsets[i] = len(data)
-			data = binary.LittleEndian.AppendUint64(data, rule.access&handled)
-			data = append(data, 0, 0, 0, 0) // parent_fd, filled in below
-			data = append(append(data, rule.path...), 0)
-		}
-		size := uint64(len(data)+4095) &^ 4095
-		address, err := remoteSyscall(pid, original, unix.SYS_MMAP,
-			[6]uint64{0, size, unix.PROT_READ | unix.PROT_WRITE, unix.MAP_PRIVATE | unix.MAP_ANONYMOUS, math.MaxUint64, 0})
-		if err != nil {
-			return err
-		}
-		defer remoteSyscall(pid, original, unix.SYS_MUNMAP, [6]uint64{address, size}) //nolint:errcheck // best effort
-		if n, err := unix.PtracePokeData(pid, uintptr(address), data); err != nil || n != len(data) {
-			return fmt.Errorf("write Landlock rules into tracee: %d bytes, %v", n, err)
-		}
-		ruleset, err := remoteSyscall(pid, original, unix.SYS_LANDLOCK_CREATE_RULESET, [6]uint64{address, 8, 0})
-		if err != nil {
-			return err
-		}
-		defer remoteSyscall(pid, original, unix.SYS_CLOSE, [6]uint64{ruleset}) //nolint:errcheck // best effort
-		for i, rule := range rules {
-			attr := address + uint64(offsets[i])
-			fd, err := remoteSyscall(pid, original, unix.SYS_OPENAT,
-				[6]uint64{uint64(math.MaxUint64 - 99), attr + 12, unix.O_PATH | unix.O_CLOEXEC}) // AT_FDCWD
-			if err != nil { // gone or unreachable: dropping a rule only narrows access
-				fmt.Fprintf(os.Stderr, "SANDSMITH_LANDLOCK_RULE_SKIPPED path=%s error=%v\n", rule.path, err)
-				continue
-			}
-			access := ruleAccess(pid, fd, rule.access) & handled
-			if access == 0 {
-				remoteSyscall(pid, original, unix.SYS_CLOSE, [6]uint64{fd}) //nolint:errcheck // best effort
-				fmt.Fprintf(os.Stderr, "SANDSMITH_LANDLOCK_RULE_SKIPPED path=%s error=not a file or directory\n", rule.path)
-				continue
-			}
-			var fields [12]byte // packed landlock_path_beneath_attr: allowed_access, parent_fd
-			binary.LittleEndian.PutUint64(fields[:], access)
-			binary.LittleEndian.PutUint32(fields[8:], uint32(fd))
-			if _, err := unix.PtracePokeData(pid, uintptr(attr), fields[:]); err != nil {
+		if rules != nil {
+			if err := landlockBody(pid, original, rules, handled); err != nil {
 				return err
 			}
-			_, err = remoteSyscall(pid, original, unix.SYS_LANDLOCK_ADD_RULE, [6]uint64{ruleset, unix.LANDLOCK_RULE_PATH_BENEATH, attr})
-			remoteSyscall(pid, original, unix.SYS_CLOSE, [6]uint64{fd}) //nolint:errcheck // best effort
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "SANDSMITH_LANDLOCK_RULE_SKIPPED path=%s error=%v\n", rule.path, err)
-			}
 		}
-		_, err = remoteSyscall(pid, original, unix.SYS_LANDLOCK_RESTRICT_SELF, [6]uint64{ruleset, 0})
-		return err
+		if filter != nil {
+			return filterBody(pid, original, filter)
+		}
+		return nil
 	})
+}
+
+// filterBody installs a seccomp filter in the stopped thread (no_new_privs is
+// inherited from the launcher's helper).
+func filterBody(pid int, original unix.PtraceRegs, filter []byte) error {
+	size := uint64(16+len(filter)+4095) &^ 4095
+	address, err := remoteSyscall(pid, original, unix.SYS_MMAP,
+		[6]uint64{0, size, unix.PROT_READ | unix.PROT_WRITE, unix.MAP_PRIVATE | unix.MAP_ANONYMOUS, math.MaxUint64, 0})
+	if err != nil {
+		return err
+	}
+	defer remoteSyscall(pid, original, unix.SYS_MUNMAP, [6]uint64{address, size}) //nolint:errcheck // best effort
+	data := make([]byte, 16)                                                      // struct sock_fprog: len, padding, filter pointer
+	binary.LittleEndian.PutUint16(data, uint16(len(filter)/8))
+	binary.LittleEndian.PutUint64(data[8:], address+16)
+	data = append(data, filter...)
+	if n, err := unix.PtracePokeData(pid, uintptr(address), data); err != nil || n != len(data) {
+		return fmt.Errorf("write seccomp filter into tracee: %d bytes, %v", n, err)
+	}
+	_, err = remoteSyscall(pid, original, unix.SYS_SECCOMP, [6]uint64{unix.SECCOMP_SET_MODE_FILTER, 0, address})
+	return err
+}
+
+func landlockBody(pid int, original unix.PtraceRegs, rules []landlockRule, handled uint64) error {
+	// Layout: ruleset attr (8), then per rule a packed path_beneath_attr (12) and the path.
+	data := make([]byte, 8)
+	binary.LittleEndian.PutUint64(data, handled)
+	offsets := make([]int, len(rules))
+	for i, rule := range rules {
+		offsets[i] = len(data)
+		data = binary.LittleEndian.AppendUint64(data, rule.access&handled)
+		data = append(data, 0, 0, 0, 0) // parent_fd, filled in below
+		data = append(append(data, rule.path...), 0)
+	}
+	size := uint64(len(data)+4095) &^ 4095
+	address, err := remoteSyscall(pid, original, unix.SYS_MMAP,
+		[6]uint64{0, size, unix.PROT_READ | unix.PROT_WRITE, unix.MAP_PRIVATE | unix.MAP_ANONYMOUS, math.MaxUint64, 0})
+	if err != nil {
+		return err
+	}
+	defer remoteSyscall(pid, original, unix.SYS_MUNMAP, [6]uint64{address, size}) //nolint:errcheck // best effort
+	if n, err := unix.PtracePokeData(pid, uintptr(address), data); err != nil || n != len(data) {
+		return fmt.Errorf("write Landlock rules into tracee: %d bytes, %v", n, err)
+	}
+	ruleset, err := remoteSyscall(pid, original, unix.SYS_LANDLOCK_CREATE_RULESET, [6]uint64{address, 8, 0})
+	if err != nil {
+		return err
+	}
+	defer remoteSyscall(pid, original, unix.SYS_CLOSE, [6]uint64{ruleset}) //nolint:errcheck // best effort
+	for i, rule := range rules {
+		attr := address + uint64(offsets[i])
+		fd, err := remoteSyscall(pid, original, unix.SYS_OPENAT,
+			[6]uint64{uint64(math.MaxUint64 - 99), attr + 12, unix.O_PATH | unix.O_CLOEXEC}) // AT_FDCWD
+		if err != nil { // gone or unreachable: dropping a rule only narrows access
+			fmt.Fprintf(os.Stderr, "SANDSMITH_LANDLOCK_RULE_SKIPPED path=%s error=%v\n", rule.path, err)
+			continue
+		}
+		access := ruleAccess(pid, fd, rule.access) & handled
+		if access == 0 {
+			remoteSyscall(pid, original, unix.SYS_CLOSE, [6]uint64{fd}) //nolint:errcheck // best effort
+			fmt.Fprintf(os.Stderr, "SANDSMITH_LANDLOCK_RULE_SKIPPED path=%s error=not a file or directory\n", rule.path)
+			continue
+		}
+		var fields [12]byte // packed landlock_path_beneath_attr: allowed_access, parent_fd
+		binary.LittleEndian.PutUint64(fields[:], access)
+		binary.LittleEndian.PutUint32(fields[8:], uint32(fd))
+		if _, err := unix.PtracePokeData(pid, uintptr(attr), fields[:]); err != nil {
+			return err
+		}
+		_, err = remoteSyscall(pid, original, unix.SYS_LANDLOCK_ADD_RULE, [6]uint64{ruleset, unix.LANDLOCK_RULE_PATH_BENEATH, attr})
+		remoteSyscall(pid, original, unix.SYS_CLOSE, [6]uint64{fd}) //nolint:errcheck // best effort
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "SANDSMITH_LANDLOCK_RULE_SKIPPED path=%s error=%v\n", rule.path, err)
+		}
+	}
+	_, err = remoteSyscall(pid, original, unix.SYS_LANDLOCK_RESTRICT_SELF, [6]uint64{ruleset, 0})
+	return err
 }
 
 // inject cancels the pending syscall entry, runs body with the tracee stopped

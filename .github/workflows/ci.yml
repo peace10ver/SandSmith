@@ -22,3 +22,18 @@ jobs:
         run: go test ./...
       - name: Bench unit tests
         run: python3 -m unittest discover -s bench -p 'test_*.py'
+  # Attacks SandSmith found against itself (io_uring, a hijacked parent's exec,
+  # /proc/self/mem); each must stay blocked. See docs/security-tests.md.
+  bypass:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Build
+        run: CGO_ENABLED=0 go build -o output/sandsmith ./cmd/sandsmith
+      - name: Base image
+        run: docker build -t sandsmith-bench-base:1 -f bench/common/Dockerfile .
+      - name: Bypass tests
+        run: bench/bypass/run.sh output/sandsmith

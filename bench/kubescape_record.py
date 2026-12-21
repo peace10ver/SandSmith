@@ -13,6 +13,7 @@ Setup: docs/setup.md. Evaluate with benchmark.py --profile.
 """
 
 import argparse
+import contextlib
 import json
 import os
 import subprocess
@@ -39,16 +40,43 @@ def kubectl(*args, input=None, check=True, timeout=60):
     return result.stdout
 
 
-def pod_manifest(name, image, command, host_port):
+def fixture_options(args):
+    """Split a workload fixture's docker run options into pod env and files (target path -> text)."""
+    env, files = [], {}
+    pairs = iter(args)
+    for flag in pairs:
+        value = next(pairs)
+        if flag == "-e":
+            key, _, val = value.partition("=")
+            env.append({"name": key, "value": val})
+        elif flag == "--mount":
+            fields = dict(part.split("=", 1) for part in value.split(",") if "=" in part)
+            files[fields["target"]] = Path(fields["source"]).read_text()
+        else:
+            raise ValueError(f"unsupported fixture option {flag}")
+    return env, files
+
+
+def pod_manifest(name, image, command, host_port, env=(), files={}):
+    mounts = [{"name": "fixture", "mountPath": target, "subPath": f"f{i}", "readOnly": True}
+              for i, target in enumerate(files)]
+    volumes = [{"name": "fixture", "configMap": {"name": name}}] if files else []
     return json.dumps({
         "apiVersion": "v1", "kind": "Pod", "metadata": {"name": name},
         "spec": {"restartPolicy": "Never", "containers": [{
             "name": "target", "image": image, "imagePullPolicy": "Never", "command": command,
             "ports": [{"containerPort": 8080, "hostPort": host_port}],
+            "env": list(env), "volumeMounts": mounts,
             "securityContext": {"runAsUser": 65534, "runAsGroup": 65534,
                                 "allowPrivilegeEscalation": False,
                                 "capabilities": {"drop": ["ALL"]},
-                                "seccompProfile": {"type": "Unconfined"}}}]}})
+                                "seccompProfile": {"type": "Unconfined"}}}],
+                 "volumes": volumes}})
+
+
+def config_map(name, files):
+    return json.dumps({"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": name},
+                       "data": {f"f{i}": text for i, text in enumerate(files.values())}})
 
 
 def container_profile(pod, since):
@@ -77,14 +105,26 @@ def finished(profile):
 
 
 def record(target, version, output, deadline_minutes, host_port):
+    workload = get_workload(target)
+    fixture = getattr(workload, "fixture", None)
+    pod = f"ks-{target}-{version.replace('.', '-')}-{uuid.uuid4().hex[:6]}"
+    # Fixture origins (haproxy, envoy) must keep serving for the whole learning window.
+    with fixture(pod) if fixture is not None else contextlib.nullcontext(()) as args:
+        try:
+            return learn(pod, target, version, output, deadline_minutes, host_port, workload, *fixture_options(args))
+        finally:
+            kubectl("delete", "pod,configmap", pod, "--ignore-not-found", "--wait=false", check=False)
+
+
+def learn(pod, target, version, output, deadline_minutes, host_port, workload, env, files):
     # node-agent keys profiles by workload name and will not re-learn a name it has
     # already profiled, so every run uses a fresh pod name.
-    pod = f"ks-{target}-{version.replace('.', '-')}-{uuid.uuid4().hex[:6]}"
     directory = output / target / version
     directory.mkdir(parents=True, exist_ok=True)
-    workload = get_workload(target)
+    if files:
+        kubectl("apply", "-f", "-", input=config_map(pod, files))
     kubectl("apply", "-f", "-", input=pod_manifest(pod, image_name(target, version), TARGETS[target]["command"],
-                                                    host_port))
+                                                    host_port, env, files))
     kubectl("wait", "--for=condition=Ready", f"pod/{pod}", "--timeout=120s", timeout=130)
     since = kubectl("get", "pod", pod, "-o", "jsonpath={.metadata.creationTimestamp}")
     requests, started, profile = 0, time.monotonic(), None
@@ -93,7 +133,7 @@ def record(target, version, output, deadline_minutes, host_port):
             workload.ready(host_port)
             break
         except (OSError, RuntimeError, ValueError):
-            if time.monotonic() - started > 30:
+            if time.monotonic() - started > 120:  # JVM and Erlang targets take tens of seconds
                 raise
             time.sleep(0.5)
     # The learning status can become complete before the maximum learning window
@@ -134,7 +174,6 @@ def record(target, version, output, deadline_minutes, host_port):
     if training_error is not None:
         metadata["training_error"] = training_error
     (directory / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
-    kubectl("delete", "pod", pod, "--wait=false")
     return len(names), requests
 
 

@@ -57,7 +57,7 @@ func TestDiffPreservesAddedSourceFrame(t *testing.T) {
 }
 
 func TestLayerExport(t *testing.T) {
-	outer, runtime, err := BuildLayers(fixture(), nil)
+	outer, runtime, err := BuildLayers(fixture(), nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +117,7 @@ func TestRuntimeSocketFamilies(t *testing.T) {
 		NetPorts: &recorder.NetPorts{Bind: []int{8080}, Connect: []int{}, ConnectAny: true},
 		Paths:    &recorder.FilePaths{Write: []string{"/data"}, Read: []string{}}, Events: []recorder.Event{
 			{Phase: "runtime", SyscallID: 41, SyscallName: "socket", Count: 1}, {Phase: "runtime", SyscallID: 0, SyscallName: "read", Count: 1}}}
-	_, runtime, err := BuildLayers(trace, nil)
+	_, runtime, err := BuildLayers(trace, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +141,7 @@ func TestRuntimeSocketFamilies(t *testing.T) {
 	}
 	// Older traces carry no families: socket stays unconditional.
 	trace.RuntimeSocketFamilies = nil
-	_, runtime, _ = BuildLayers(trace, nil)
+	_, runtime, _ = BuildLayers(trace, nil, false)
 	data, _ = json.Marshal(runtime)
 	if _, families, _ := ReadRuntime(data, "x86_64"); families != nil {
 		t.Fatalf("unconditional socket must yield no families, got %v", families)
@@ -178,5 +178,46 @@ func TestRecommendAllowFrom(t *testing.T) {
 	}
 	if len(review) != 2 || !strings.HasPrefix(review[0], "execve from aofCreatePipes") || !strings.HasPrefix(review[1], "unlink: no frame") {
 		t.Fatalf("review %v", review)
+	}
+}
+
+func TestLayersDropIOURing(t *testing.T) {
+	trace := fixture()
+	trace.Events = append(trace.Events,
+		recorder.Event{Phase: "init", SyscallID: 425, SyscallName: "io_uring_setup", Count: 1},
+		recorder.Event{Phase: "runtime", SyscallID: 426, SyscallName: "io_uring_enter", Count: 9})
+	has := func(p *DockerProfile, name string) bool {
+		return slices.ContainsFunc(p.Syscalls, func(r syscallRule) bool { return slices.Contains(r.Names, name) })
+	}
+	outer, runtime, err := BuildLayers(trace, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if has(outer, "io_uring_setup") || has(runtime, "io_uring_enter") || !has(runtime, "write") {
+		t.Fatal("io_uring kept by default, or other calls lost")
+	}
+	outer, runtime, _ = BuildLayers(trace, nil, true)
+	if !has(outer, "io_uring_setup") || !has(runtime, "io_uring_enter") {
+		t.Fatal("--allow-io-uring dropped io_uring")
+	}
+}
+
+func TestOuterAllowsLandlockPathCalls(t *testing.T) {
+	trace := fixture()
+	trace.Paths = &recorder.FilePaths{Write: []string{"/tmp"}}
+	outer, _, err := BuildLayers(trace, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]bool{}
+	for _, rule := range outer.Syscalls {
+		for _, name := range rule.Names {
+			names[name] = true
+		}
+	}
+	for _, name := range []string{"renameat", "mkdirat", "unlinkat"} {
+		if !names[name] {
+			t.Errorf("outer layer lacks %s although Landlock judges paths", name)
+		}
 	}
 }

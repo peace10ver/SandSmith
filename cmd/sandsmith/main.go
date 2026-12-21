@@ -171,6 +171,7 @@ func exportProfile(args []string) error {
 	cOutput := flags.String("c-output", "", "optional linkable libseccomp C runtime policy")
 	phase := flags.String("phase", "all", "all, init, or runtime")
 	basePath := flags.String("base-syscalls", "", "optional JSON file containing OCI base syscall names")
+	allowIOURing := flags.Bool("allow-io-uring", false, "keep io_uring calls in paired layers (ring operations bypass both seccomp layers)")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -193,7 +194,7 @@ func exportProfile(args []string) error {
 		if *runtimeOutput == *output {
 			return errors.New("outer and runtime destinations must differ")
 		}
-		policy, runtimePolicy, err = profile.BuildLayers(trace, base)
+		policy, runtimePolicy, err = profile.BuildLayers(trace, base, *allowIOURing)
 	} else {
 		policy, err = profile.Build(trace, *phase, base)
 		runtimePolicy = policy

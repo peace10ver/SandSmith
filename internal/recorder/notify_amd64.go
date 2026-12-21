@@ -4,6 +4,7 @@ package recorder
 
 import (
 	"context"
+	"debug/elf"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -65,8 +66,15 @@ func stage2() error {
 		return err
 	}
 	prog := unix.SockFprog{Len: uint16(len(cfg.Filter) / 8), Filter: (*unix.SockFilter)(unsafe.Pointer(&cfg.Filter[0]))}
-	if _, _, errno := unix.Syscall(unix.SYS_SECCOMP, unix.SECCOMP_SET_MODE_FILTER,
-		unix.SECCOMP_FILTER_FLAG_NEW_LISTENER, uintptr(unsafe.Pointer(&prog))); errno != 0 {
+	// Once the launcher has received a call, a signal no longer interrupts the
+	// wait (Linux 5.19+): without this a SIGCHLD storm fails calls that never
+	// fail natively (gunicorn's arbiter dies on os.umask under load).
+	flags := uintptr(unix.SECCOMP_FILTER_FLAG_NEW_LISTENER | unix.SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV)
+	_, _, errno := unix.Syscall(unix.SYS_SECCOMP, unix.SECCOMP_SET_MODE_FILTER, flags, uintptr(unsafe.Pointer(&prog)))
+	if errno == unix.EINVAL { // an older kernel
+		_, _, errno = unix.Syscall(unix.SYS_SECCOMP, unix.SECCOMP_SET_MODE_FILTER, unix.SECCOMP_FILTER_FLAG_NEW_LISTENER, uintptr(unsafe.Pointer(&prog)))
+	}
+	if errno != 0 {
 		return fmt.Errorf("install filter: %w", errno)
 	}
 	// The listener is close-on-exec. execve always notifies, so it waits
@@ -108,6 +116,7 @@ const (
 type procPhase struct {
 	start   string // /proc/PID/stat start time, so a reused PID is not mistaken for its predecessor
 	runtime bool
+	jit     int8 // writable code mapped: 0 not yet checked, 1 yes, -1 no
 }
 
 type supervisor struct {
@@ -122,18 +131,22 @@ type supervisor struct {
 	launcher   int
 	root       int
 	rules      []landlockRule // nil: no Landlock path rules
+	execs      []string       // programs the exec lock lets initializing processes run
+	forkFilter []byte         // injected at the transition: forks denied in the kernel (nil: the supervisor judges them)
 	handled    uint64
 
 	mu            sync.Mutex
-	procs         map[int]procPhase // thread group -> phase
+	procs         map[int]procPhase      // thread group -> phase
+	held          map[int][]seccompNotif // thread group being confined -> its calls, answered once it is
 	anyRuntime    bool
 	installations int
 	reported      map[string]bool
 	attackLines   []string
 
-	reap      sync.Mutex   // held while ptrace stops are pending, so the reaper cannot take them
-	confineMu sync.Mutex   // one process at a time is confined
-	injecting atomic.Int64 // thread whose Landlock calls are being injected: let them through
+	reap       sync.Mutex   // held while ptrace stops are pending, so the reaper cannot take them
+	confineMu  sync.Mutex   // one process at a time is confined
+	injecting  atomic.Int64 // thread whose Landlock calls are being injected: let them through
+	execLocked atomic.Bool  // processes still initializing may only execute the target (lockExec)
 
 	symbolMu   sync.Mutex // the symbolizer caches are not safe for concurrent use
 	symbolizer *symbolizer
@@ -238,7 +251,10 @@ func (sv *supervisor) phase(tid, number int) (tgid int, serving, confine bool, e
 		}
 	}
 	if !current.runtime && (number == sv.transition || (sv.after > 0 && time.Since(sv.start) >= sv.after)) {
-		current.runtime, confine = true, sv.rules != nil
+		current.runtime, confine = true, sv.rules != nil || sv.forkFilter != nil || sv.needsExecLock()
+		if confine {
+			sv.held[tgid] = []seccompNotif{}
+		}
 		sv.anyRuntime = true
 		sv.installations++
 		fmt.Fprintf(os.Stderr, "SANDSMITH_RUNTIME_APPLIED pid=%d\n", tgid)
@@ -256,15 +272,227 @@ func (sv *supervisor) confine(tgid int, start string) {
 	sv.confineMu.Lock()
 	defer sv.confineMu.Unlock()
 	sv.reap.Lock()
-	err := sv.confineThreads(tgid)
+	var err error
+	if sv.rules != nil || sv.forkFilter != nil {
+		err = sv.confineThreads(tgid, sv.rules, sv.handled, sv.forkFilter)
+	}
+	if err == nil && sv.needsExecLock() && sv.execLocked.CompareAndSwap(false, true) {
+		err = sv.lockExec(tgid) // before this process's held calls are answered
+	}
 	sv.reap.Unlock()
-	if err != nil && startTime(tgid) == start { // a process that exited meanwhile needs nothing
+	defer func() { // answer the held calls; ones whose caller confine interrupted get ENOENT
+		sv.mu.Lock()
+		held := sv.held[tgid]
+		delete(sv.held, tgid)
+		sv.mu.Unlock()
+		for _, n := range held {
+			sv.handle(n)
+		}
+	}()
+	if err != nil && startTime(tgid) == start && !exiting(tgid) { // a process that exited meanwhile needs nothing
 		fmt.Fprintf(os.Stderr, "SANDSMITH_LANDLOCK_FAILED pid=%d error=%v\n", tgid, err)
 		unix.Kill(-sv.root, unix.SIGKILL) //nolint:errcheck
 	}
 }
 
-func (sv *supervisor) confineThreads(tgid int) error {
+// needsExecLock: training saw no exec once serving had begun.
+func (sv *supervisor) needsExecLock() bool {
+	return !sv.allowed[unix.SYS_EXECVE] && !sv.allowed[unix.SYS_EXECVEAT] && !sv.execLocked.Load()
+}
+
+// lockExec runs when the first process starts serving. Processes that never
+// serve (a master, PostgreSQL's background processes) keep initialization's
+// freedom, and a worker that corrupts their shared memory (CVE-2019-0211)
+// could make one run a shell. Each gets a Landlock layer that handles only
+// execution and allows only the target and its ELF interpreter, so a master
+// can still re-execute itself on reload (HAProxy). Landlock checks the path
+// in the kernel; judging execve's path argument here could be raced.
+func (sv *supervisor) lockExec(serving int) error {
+	exe, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", sv.root))
+	if err != nil {
+		return err
+	}
+	var rules []landlockRule
+	for _, program := range append([]string{exe}, sv.execs...) {
+		for _, path := range []string{program, elfInterpreter(program), scriptInterpreter(program)} {
+			if path != "" {
+				rules = append(rules, landlockRule{path, unix.LANDLOCK_ACCESS_FS_EXECUTE})
+			}
+		}
+	}
+	done := map[int]bool{serving: true}
+	for { // a process forked meanwhile by one not yet locked is found by the next scan
+		fresh := false
+		for _, tgid := range descendants(sv.root) {
+			sv.mu.Lock()
+			isServing := sv.procs[tgid].runtime
+			sv.mu.Unlock()
+			if done[tgid] || isServing { // serving processes cannot exec: the runtime layer denies it
+				continue
+			}
+			fresh, done[tgid] = true, true
+			if err := sv.confineThreads(tgid, rules, unix.LANDLOCK_ACCESS_FS_EXECUTE, nil); err != nil && !exiting(tgid) {
+				return fmt.Errorf("exec lock of %d: %w", tgid, err)
+			}
+		}
+		if !fresh {
+			return nil
+		}
+	}
+}
+
+// descendants lists root and every process below it.
+func descendants(root int) []int {
+	entries, _ := os.ReadDir("/proc")
+	parent := map[int]int{}
+	for _, entry := range entries {
+		if pid, err := strconv.Atoi(entry.Name()); err == nil {
+			if _, ppid, err := readStatusIDs(pid); err == nil {
+				parent[pid] = ppid
+			}
+		}
+	}
+	return treeOf(root, parent)
+}
+
+func treeOf(root int, parent map[int]int) []int {
+	var tree []int
+	for pid := range parent {
+		for p, depth := pid, 0; p > 1 && depth < 64; p, depth = parent[p], depth+1 {
+			if p == root {
+				tree = append(tree, pid)
+				break
+			}
+		}
+	}
+	slices.Sort(tree)
+	return tree
+}
+
+// elfInterpreter returns a dynamic executable's PT_INTERP, which execve also opens for execution.
+// scriptInterpreter is the program a "#!" line names, which the kernel also
+// executes; "" for anything else.
+func scriptInterpreter(path string) string {
+	file, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	head := make([]byte, 256)
+	n, _ := file.Read(head)
+	line, _, _ := strings.Cut(string(head[:n]), "\n")
+	if fields := strings.Fields(strings.TrimPrefix(line, "#!")); strings.HasPrefix(line, "#!") && len(fields) > 0 {
+		return fields[0]
+	}
+	return ""
+}
+
+func elfInterpreter(path string) string {
+	file, err := elf.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	for _, prog := range file.Progs {
+		if prog.Type == elf.PT_INTERP {
+			data := make([]byte, prog.Filesz)
+			if _, err := prog.ReadAt(data, 0); err == nil {
+				return strings.TrimRight(string(data), "\x00")
+			}
+		}
+	}
+	return ""
+}
+
+// jit reports whether a serving process already has writable code: memory
+// that is writable and executable at once (the JVM's code cache, V8) or one
+// file mapped both writable and executable (Erlang's JIT maps a memfd twice).
+// Injected code can be written there, so W^X protects nothing and would only
+// break the next compilation. A serving process cannot create such a mapping
+// (that needs executable memory, which W^X denies), so the answer is kept.
+func (sv *supervisor) jit(tgid int) bool {
+	sv.mu.Lock()
+	known := sv.procs[tgid].jit
+	sv.mu.Unlock()
+	if known != 0 {
+		return known > 0
+	}
+	maps, _ := os.ReadFile(fmt.Sprintf("/proc/%d/maps", tgid))
+	n := writableCode(string(maps))
+	sv.mu.Lock()
+	if current, ok := sv.procs[tgid]; ok {
+		current.jit = map[bool]int8{true: 1, false: -1}[n > 0]
+		sv.procs[tgid] = current
+	}
+	sv.mu.Unlock()
+	if n > 0 {
+		sv.reportOnce(fmt.Sprintf("SANDSMITH_WX_RELAXED pid=%d writable_code_mappings=%d", tgid, n))
+	}
+	return n > 0
+}
+
+func writableCode(maps string) int {
+	n := 0
+	shared := map[string]string{} // device:inode -> permissions seen
+	for _, line := range strings.Split(maps, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 5 {
+			continue
+		}
+		perms := fields[1]
+		if strings.HasPrefix(perms, "rwx") {
+			n++
+		} else if fields[4] != "0" && strings.HasSuffix(perms, "s") {
+			key := fields[3] + ":" + fields[4]
+			seen := shared[key] + perms
+			if strings.Contains(seen, "w") && strings.Contains(seen, "x") && !strings.Contains(shared[key], "done") {
+				n++
+				seen += "done"
+			}
+			shared[key] = seen
+		}
+	}
+	return n
+}
+
+// hold queues a call from a process that is being confined.
+// releaseHeld answers a thread's held calls with ERESTARTSYS once confine
+// has asked it to stop: the stop is pending, so the kernel restarts each
+// call after it instead of returning the error, and the replay is held again.
+func (sv *supervisor) releaseHeld(tid int) {
+	sv.mu.Lock()
+	var mine []seccompNotif
+	for tgid, queue := range sv.held {
+		kept := queue[:0]
+		for _, n := range queue {
+			if int(n.Pid) == tid {
+				mine = append(mine, n)
+			} else {
+				kept = append(kept, n)
+			}
+		}
+		sv.held[tgid] = kept
+	}
+	sv.mu.Unlock()
+	for _, n := range mine {
+		resp := seccompResp{ID: n.ID, Error: -errRestartSys}
+		unix.Syscall(unix.SYS_IOCTL, uintptr(sv.listener), unix.SECCOMP_IOCTL_NOTIF_SEND, uintptr(unsafe.Pointer(&resp))) //nolint:errcheck
+	}
+}
+
+const errRestartSys = 512 // ERESTARTSYS, kernel-internal: never reaches the program when a stop or signal is pending
+
+func (sv *supervisor) hold(tgid int, n seccompNotif) bool {
+	sv.mu.Lock()
+	defer sv.mu.Unlock()
+	queue, confining := sv.held[tgid]
+	if confining {
+		sv.held[tgid] = append(queue, n)
+	}
+	return confining
+}
+
+func (sv *supervisor) confineThreads(tgid int, rules []landlockRule, handled uint64, filter []byte) error {
 	runtime.LockOSThread() // every ptrace request must come from the attaching thread
 	defer runtime.UnlockOSThread()
 	done := map[int]bool{}
@@ -280,13 +508,16 @@ func (sv *supervisor) confineThreads(tgid int) error {
 				continue
 			}
 			fresh, done[tid] = true, true
-			info, err := seizeToEntry(tid)
+			if ioWorker(tid) {
+				continue
+			}
+			info, err := seizeToEntry(tid, sv.releaseHeld)
 			if errors.Is(err, errThreadGone) {
 				continue
 			}
 			if err == nil {
 				sv.injecting.Store(int64(tid))
-				err = installLandlock(tid, info, sv.rules, sv.handled)
+				err = installConfinement(tid, info, rules, handled, filter)
 				sv.injecting.Store(0)
 			}
 			unix.PtraceDetach(tid) //nolint:errcheck
@@ -325,11 +556,14 @@ func (sv *supervisor) handle(n seccompNotif) {
 		return
 	}
 	tgid, inRuntime, confine, err := sv.phase(int(n.Pid), number)
-	if confine {
-		// Unanswered, the caller waits until confine interrupts it, confines
-		// it and replays this call, which is then judged as serving.
+	if err == nil && sv.hold(tgid, n) {
+		// Unanswered until every thread is confined: a caller that confine
+		// interrupts replays its call, which must not be served (accept a
+		// connection for a thread still without Landlock) before then.
 		// Not on a worker: the injected calls need the workers.
-		go sv.confine(tgid, startTime(tgid))
+		if confine {
+			go sv.confine(tgid, startTime(tgid))
+		}
 		return
 	}
 	v := denyCall // the caller vanished or is unreadable: fail closed
@@ -341,6 +575,9 @@ func (sv *supervisor) handle(n seccompNotif) {
 			sv.reportOnce(fmt.Sprintf("SANDSMITH_RUNTIME_ALLOWED syscall=%s from=%s", sv.name(number), function))
 			v = allowCall
 		}
+	}
+	if v == denyExecutableMemory && sv.jit(tgid) {
+		v = allowCall
 	}
 	switch v {
 	case allowCall:
@@ -565,7 +802,9 @@ func Enforce(ctx context.Context, options Options) (*Trace, error) {
 	cfg := stage2Config{Executable: executable, Argv: options.Command, Env: env}
 	var rules []landlockRule
 	var handled uint64
+	var execs []string
 	if options.LandlockPaths != nil {
+		execs = options.LandlockPaths.Exec
 		if handled, err = landlockHandled(); err != nil {
 			return nil, fmt.Errorf("landlock: %w", err)
 		}
@@ -580,8 +819,8 @@ func Enforce(ctx context.Context, options Options) (*Trace, error) {
 	sv := &supervisor{
 		allowed: map[int]bool{}, transition: -1, after: options.TransitionAfter, start: start,
 		allowFrom: map[string]map[int]bool{}, names: info.SyscallNumbers, launcher: os.Getpid(),
-		rules: rules, handled: handled,
-		procs: map[int]procPhase{}, reported: map[string]bool{}, symbolizer: newSymbolizer(),
+		rules: rules, handled: handled, execs: execs,
+		procs: map[int]procPhase{}, held: map[int][]seccompNotif{}, reported: map[string]bool{}, symbolizer: newSymbolizer(),
 	}
 	defer sv.symbolizer.close()
 	for _, number := range numbers {
@@ -604,7 +843,14 @@ func Enforce(ctx context.Context, options Options) (*Trace, error) {
 		sv.transition = info.SyscallNames[options.TransitionSyscall]
 		notify = append(notify, sv.transition)
 	}
-	cfg.Filter = RuntimeFilterBytes(numbers, options.SocketFamilies, notify)
+	forkInKernel := true // unless an --allow-from function may fork while serving: the supervisor checks its caller
+	for _, numbers := range sv.allowFrom {
+		forkInKernel = forkInKernel && !numbers[unix.SYS_CLONE]
+	}
+	if forkInKernel {
+		sv.forkFilter = ForkFilterBytes()
+	}
+	cfg.Filter = RuntimeFilterBytes(numbers, options.SocketFamilies, notify, forkInKernel)
 
 	if options.LandlockNet != nil {
 		// Landlock is per thread and inherited by children: restricting this
@@ -757,7 +1003,7 @@ func (sv *supervisor) attack(root int) ([]string, error) {
 	if tid == 0 {
 		return nil, errors.New("no serving thread")
 	}
-	info, err := seizeToEntry(tid)
+	info, err := seizeToEntry(tid, nil)
 	defer unix.PtraceDetach(tid) //nolint:errcheck
 	if err != nil {
 		return nil, err
@@ -767,16 +1013,63 @@ func (sv *supervisor) attack(root int) ([]string, error) {
 
 var errThreadGone = errors.New("thread exited")
 
+// exiting reports whether a thread is gone or a zombie (state Z or X).
+func exiting(tid int) bool {
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", tid))
+	if err != nil {
+		return true
+	}
+	end := strings.LastIndexByte(string(data), ')')
+	state := strings.Fields(string(data[end+1:]))
+	return end < 0 || len(state) == 0 || state[0] == "Z" || state[0] == "X"
+}
+
+// ioWorker reports an io_uring worker (PF_IO_WORKER): a kernel thread listed
+// among the process's tasks that never enters a syscall from user space, so
+// seizing it to a syscall entry would wait forever.
+// Ring requests are still checked against the submitter's Landlock domain
+// (a ring set up before the transition could not open /etc/passwd after it).
+func ioWorker(tid int) bool {
+	data, _ := os.ReadFile(fmt.Sprintf("/proc/%d/stat", tid))
+	return ioWorkerStat(string(data))
+}
+
+func ioWorkerStat(stat string) bool {
+	fields := strings.Fields(stat[strings.LastIndexByte(stat, ')')+1:])
+	if len(fields) < 7 {
+		return false
+	}
+	flags, err := strconv.ParseUint(fields[6], 10, 64)
+	return err == nil && flags&0x10 != 0 // PF_IO_WORKER
+}
+
+// statusSummary names a thread for error messages: why ptrace may refuse it.
+func statusSummary(tid int) string {
+	data, _ := os.ReadFile(fmt.Sprintf("/proc/%d/status", tid))
+	var fields []string
+	for _, line := range strings.Split(string(data), "\n") {
+		for _, key := range []string{"Name:", "PPid:", "TracerPid:", "Uid:"} {
+			if strings.HasPrefix(line, key) {
+				fields = append(fields, strings.Join(strings.Fields(line), " "))
+			}
+		}
+	}
+	return strings.Join(fields, ", ")
+}
+
 // seizeToEntry attaches to a thread with PTRACE_SEIZE and runs it to its
 // next syscall entry, where calls can be injected and the original replayed.
 // A blocked call is interrupted and restarted. The caller detaches, on the
 // same OS thread, and holds sv.reap so the reaper cannot take the stops.
-func seizeToEntry(tid int) (syscallInfo, error) {
+// seizeToEntry stops a thread at a syscall entry. A thread held in a call
+// the launcher received waits killably and does not stop; release answers
+// its held calls with ERESTARTSYS, and the pending stop restarts them.
+func seizeToEntry(tid int, release func(tid int)) (syscallInfo, error) {
 	if _, _, errno := unix.Syscall6(unix.SYS_PTRACE, unix.PTRACE_SEIZE, uintptr(tid), 0, unix.PTRACE_O_TRACESYSGOOD, 0, 0); errno != 0 {
-		if errno == unix.ESRCH {
+		if errno == unix.ESRCH || (errno == unix.EPERM && exiting(tid)) { // the kernel refuses exiting tasks with EPERM
 			return syscallInfo{}, errThreadGone
 		}
-		return syscallInfo{}, fmt.Errorf("seize %d: %w", tid, errno)
+		return syscallInfo{}, fmt.Errorf("seize %d (%s): %w", tid, statusSummary(tid), errno)
 	}
 	if _, _, errno := unix.Syscall6(unix.SYS_PTRACE, unix.PTRACE_INTERRUPT, uintptr(tid), 0, 0, 0, 0); errno != 0 {
 		return syscallInfo{}, fmt.Errorf("interrupt %d: %w", tid, errno)
@@ -784,7 +1077,15 @@ func seizeToEntry(tid int) (syscallInfo, error) {
 	sig := 0
 	for tries := 0; tries < 100; tries++ {
 		var status unix.WaitStatus
-		if _, err := unix.Wait4(tid, &status, waitOptions, nil); err != nil {
+		stopped, err := unix.Wait4(tid, &status, waitOptions|unix.WNOHANG, nil)
+		for err == nil && stopped == 0 { // a call held after release ran (it arrived meanwhile) is released next round
+			if release != nil {
+				release(tid)
+			}
+			time.Sleep(200 * time.Microsecond)
+			stopped, err = unix.Wait4(tid, &status, waitOptions|unix.WNOHANG, nil)
+		}
+		if err != nil {
 			if errors.Is(err, unix.ECHILD) {
 				return syscallInfo{}, errThreadGone
 			}

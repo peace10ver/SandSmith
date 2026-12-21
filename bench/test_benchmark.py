@@ -15,10 +15,23 @@ from benchmark import attack_outcome, inprocess_outcomes, inprocess_summary, par
 from benchmark import degradation, warning_lines
 import errno
 from spoc_record import container_command
-from kubescape_record import container_profile
+from kubescape_record import container_profile, fixture_options, pod_manifest
 
 
 class BenchmarkTests(unittest.TestCase):
+    def test_kubescape_pod_carries_fixture_env_and_files(self):
+        with tempfile.TemporaryDirectory() as root:
+            config = Path(root) / "haproxy.cfg"
+            config.write_text("global\n")
+            env, files = fixture_options(("-e", "BENCH_ORIGIN_A=172.17.0.1:9", "--mount",
+                                          f"type=bind,source={config},target=/bench/haproxy.cfg,readonly"))
+        self.assertEqual(env, [{"name": "BENCH_ORIGIN_A", "value": "172.17.0.1:9"}])
+        self.assertEqual(files, {"/bench/haproxy.cfg": "global\n"})
+        spec = json.loads(pod_manifest("p", "image", ["haproxy"], 30080, env, files))["spec"]
+        self.assertEqual(spec["volumes"], [{"name": "fixture", "configMap": {"name": "p"}}])
+        self.assertEqual(spec["containers"][0]["volumeMounts"][0]["mountPath"], "/bench/haproxy.cfg")
+        self.assertEqual(json.loads(pod_manifest("p", "image", ["nginx"], 30080))["spec"]["volumes"], [])
+
     def test_kubescape_fetches_full_profile_after_compact_list(self):
         def profile(name, timestamp, syscalls):
             return {"metadata": {"name": name, "creationTimestamp": timestamp,
@@ -145,6 +158,10 @@ class BenchmarkTests(unittest.TestCase):
         self.assertNotIn("--no-base-syscalls", default)
         self.assertIn("--no-base-syscalls", raw)
         self.assertEqual(raw[-len(target):], target)
+        wrapped = container_command("test", "image", "/tmp/spoc", target, "default",
+                                    ["--mount", "type=bind,source=/c,target=/bench/c"], "/tmp")
+        self.assertLess(wrapped.index("--mount", wrapped.index("--cap-add")), wrapped.index("image"))
+        self.assertEqual(wrapped[-len(target) - 2:], ["/usr/bin/env", "HOME=/tmp", *target])
 
     def test_mount_errno_and_tcp_connect_errno_are_observed(self):
         self.assertEqual(probe_outcome("mount", {

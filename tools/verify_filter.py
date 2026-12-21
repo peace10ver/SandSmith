@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ARCH_X86_64 = 0xC000003E
 ALLOW = 0x7FFF0000
 ENOSYS = 0x00050026
+EPERM = 0x00050001
 NOTIFY = 0x7FC00000  # SECCOMP_RET_USER_NOTIF: the supervisor decides
 KILL = 0x80000000
 FIONREAD = 0x541B
@@ -87,8 +88,9 @@ def verify(data):
     for name in ("mmap", "mprotect"):
         if ids[name] in allowed:
             expected = z3.If(number == ids[name], z3.If(exec_memory, rest_value, allow_value), expected)
+    fork_filter = data.get("fork_filter")  # forks pass here; the injected filter denies serving ones
     if ids["clone"] in allowed:
-        expected = z3.If(number == ids["clone"], z3.If(new_process, rest_value, allow_value), expected)
+        expected = z3.If(number == ids["clone"], allow_value if fork_filter else z3.If(new_process, rest_value, allow_value), expected)
     family_ok = z3.Or([z3.Extract(31, 0, args[0]) == f for f in families]) if families else z3.BoolVal(False)
     if families and ids["socket"] in allowed:
         expected = z3.If(number == ids["socket"], z3.If(family_ok, allow_value, rest_value), expected)
@@ -120,8 +122,15 @@ def verify(data):
     for name in ("mmap", "mprotect"):
         prove(f"{name} with PROT_EXEC cannot pass directly",
               z3.And(native, number == ids[name], exec_memory, actual != NOTIFY))
-    prove("clone without CLONE_THREAD cannot pass directly",
-          z3.And(native, number == ids["clone"], new_process, actual != NOTIFY))
+    if fork_filter:
+        fork = evaluate(base64.b64decode(fork_filter, validate=True), words)
+        prove("fork filter: clone without CLONE_THREAD fails with EPERM",
+              z3.And(number == ids["clone"], new_process, fork != EPERM))
+        prove("fork filter: everything else passes to the filters below",
+              z3.And(z3.Not(z3.And(number == ids["clone"], new_process)), fork != ALLOW))
+    else:
+        prove("clone without CLONE_THREAD cannot pass directly",
+              z3.And(native, number == ids["clone"], new_process, actual != NOTIFY))
     for number_value in sorted(notify):
         prove(f"syscall {number_value} always reaches the supervisor",
               z3.And(native, number == number_value, actual != NOTIFY))
@@ -149,12 +158,16 @@ def main():
                         help="the run's transition syscall, which always reaches the supervisor")
     parser.add_argument("--bpf-tool", type=Path,
                         help="prebuilt tools/filter-bpf binary; defaults to go run")
+    parser.add_argument("--allow-from-clone", action="store_true",
+                        help="an --allow-from function lists clone, so the supervisor judges forks")
     args = parser.parse_args()
     command = ([str(args.bpf_tool.resolve())] if args.bpf_tool else
                ["go", "run", "./tools/filter-bpf"])
     command += ["--runtime-profile", str(args.runtime_profile.resolve())]
     if args.transition_syscall:
         command += ["--transition-syscall", args.transition_syscall]
+    if args.allow_from_clone:
+        command += ["--allow-from-clone"]
     data = json.loads(subprocess.check_output(command, cwd=ROOT))
     return 0 if verify(data) else 1
 

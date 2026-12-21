@@ -2,6 +2,64 @@
 
 2026-12-20，在 Linux 7.0 x86-64 上以 Docker 執行。最新的完整結果是下面的「v0.8.1：18 支程式三輪」；之後各節是更早版本的紀錄（基準 `output/bench-v3/`、SandSmith `output/bench-v4/`、SPO `output/bench-spoc-v4/`），這些原始輸出已從本機清掉，數字保留作為歷史紀錄。指標的詳細定義見 [`bench/README.md`](../bench/README.md)。
 
+## v0.8.6：fork 改由 kernel 判斷
+
+2026-12-21。服務中程序的 fork 改由切換時注入的 kernel filter 拒絕，初始化中程序的 fork 不再經過 launcher（見 [security-tests.md](security-tests.md) 的 EINTR 一條）。18 支程式重新錄製、測試一輪（`output/repeat-v86dev/`、`output/holdout-v86dev/`）：標準功能誤擋 6/126、外部探針 176/180，36 個版本的程序內攻擊結果和 v0.8.5 逐項相同（`clone` 攻擊仍擋下，改由 kernel 回 EPERM）；`bench/bypass/` 六項全過；Z3 驗證基底 filter 與 fork filter。gunicorn 5 分鐘壓測：1,906 rps（unconfined 1,954）、5,727 次 worker 重生、壓完 0 失敗。
+
+測試 fixture 的修正：`TestLandlockPathsConfineProgram` 約 1/12 的機率失敗（exit 139）。原因是 fixture 的第二個執行緒有時在切換後才開始執行，glibc 註冊 rseq 被測試的白名單擋下而 abort。正式的 RuntimeBase 本來就有 `rseq`、`set_robust_list`，補進測試白名單後 200 次 0 失敗。
+
+## v0.8.5：signal 密集時的 EINTR 緩解
+
+2026-12-21。改動見 [security-tests.md](security-tests.md) 的 EINTR 一條。18 支程式重新錄製、測試一輪（`output/repeat-v85dev/`、`output/holdout-v85dev/`）：標準功能誤擋 6/126、外部探針 176/180，36 個版本的程序內攻擊結果和 v0.8.4 逐項相同；`bench/bypass/` 六項全過。gunicorn 5 分鐘壓測從 60 秒內退出（v0.8.4）進步到撐過 2,441 次 worker 重生，仍在 `fork` 收到 EINTR 退出。
+
+## v0.8.4：18 支程式一輪
+
+2026-12-21。v0.8.4 的改動（見 [security-tests.md](security-tests.md)）：
+- 已有可寫程式碼的程序（JIT）不再套 W^X；
+- 服務開始後，初始化中程序的 exec 不再進 runtime 白名單，改由 exec lock 允許錄到的程式；
+- RuntimeBase 加入 `uname`、`sysinfo`、`pipe`、`pipe2`、`select`、`pselect6`、`rt_sigaction`、`timer_settime`、`timer_gettime`、`fallocate`；
+- 有路徑規則時，容器層也允許交給 Landlock 判斷的路徑類 syscall。
+
+18 支程式全部重新錄製，跑標準 suite 與程序內攻擊，開發用 5 支加 extended。結果在 `output/repeat-v84/`、`output/holdout-v84/`，腳本 `output/rerun-scripts/job.sh`（`TAG=v84`）。
+
+| | v0.8.3 | v0.8.4 |
+|---|---:|---:|
+| 標準功能誤擋 | 16/126（12.70%） | 6/126（4.76%） |
+| 外部探針擋下 | 176/180（97.78%） | 176/180（97.78%） |
+
+- 剩下的誤擋：postgres 的 vacuum_checkpoint、fastify 的 `/file`（ioctl）、jetty 的 upload（utimensat），各 2 個版本、各 1/3，都是錄製沒跑到的路由。
+- rabbitmq 從 100% 降到 0%，jetty 從 100% 降到 33.33%（W^X 放寬）。其他 15 支和 v0.8.3 相同；extended 的 nginx、redis 仍各 16.67%。
+- 程序內攻擊：rabbitmq 88.24%（放行 `mprotect_rwx`、`socket_inet`），fastify、jetty 94.12%（放行 `mprotect_rwx`）。`mprotect_rwx` 在三支 JIT runtime 上放行是刻意的：它們本來就有可寫的程式碼，擋了也沒有保護效果。v0.8.3 的 RabbitMQ 規則因為 execve 進了白名單，程序內的 execve 攻擊會成功；v0.8.4 擋下。
+- etcd、fastify、jetty 的「RECORD FAILED」是單層 profile 的 launch_preflight，和 v0.8.1 相同，不影響兩層規則。
+
+同場的競品數字見下方 v0.8.3 一節（SPO 15/126、Kubescape 20/126；它們的規則沒有變）。
+
+## v0.8.3：18 支程式五方法同場比較
+
+2026-12-21。v0.8.3（見 [security-tests.md](security-tests.md) 修掉的漏洞）在 `output/repeat-v83/`、`output/holdout-v83/` 錄的兩層規則，和 Docker RuntimeDefault、SPO（spoc v1.1.3 官方預設）、Kubescape（node-agent 學到的 syscall，raw 與加上 OCI base）在同一場跑標準 suite 與程序內攻擊，每個方法一輪。結果在 `output/compare18/`，腳本 `output/rerun-scripts/compare18-v83.sh`。程序內攻擊只算五個方法都有結果的 15 個版本（Caddy、etcd 等靜態 Go 程式在 SPO、Kubescape 下的 ptrace 注入沒有結果，不算攔截）。
+
+| 方法 | 標準功能誤擋 | 外部探針擋下 | 程序內攻擊擋下（共同可測） | readiness 失敗 |
+|---|---:|---:|---:|---:|
+| Docker RuntimeDefault | 0/126（0%） | 36/180（20.00%） | 90/285（31.58%） | 0/36 |
+| SPO | 15/126（11.90%） | 56/180（31.11%） | 97/285（34.04%） | 0/36 |
+| Kubescape-raw | 20/126（15.87%） | 70/180（38.89%） | 150/285（52.63%） | 1/36 |
+| Kubescape-OCI | 20/126（15.87%） | 35/180（19.44%） | 90/285（31.58%） | 1/36 |
+| SandSmith | 16/126（12.70%） | 176/180（97.78%） | 266/285（93.33%） | 4/36 |
+
+排除 fastify、jetty、rabbitmq（JIT／延遲載入原生程式庫，和 W^X 衝突）的 30 個版本：
+
+| 方法 | 標準功能誤擋 | 外部探針擋下 | 程序內攻擊擋下（共同可測） |
+|---|---:|---:|---:|
+| SPO | 13/108（12.04%） | 48/150（32.00%） | 83/247（33.60%） |
+| Kubescape-raw | 18/108（16.67%） | 58/150（38.67%） | 130/247（52.63%） |
+| Kubescape-OCI | 18/108（16.67%） | 29/150（19.33%） | 78/247（31.58%） |
+| SandSmith | 2/108（1.85%） | 146/150（97.33%） | 230/247（93.12%） |
+
+- SandSmith 的誤擋：jetty、rabbitmq 4 個版本起不來（W^X），fastify 的 `/file` 路由（錄製沒跑到），postgres 的 vacuum_checkpoint。
+- SPO 的誤擋分散在 lighttpd 1.4.54、nats、prometheus、postgres（66.67%）、envoy、jetty、redis；Kubescape 在 lighttpd 1.4.54（起不來）、apache、gunicorn、haproxy、mariadb、nats、prometheus、jetty、redis。
+- SandSmith 沒擋下的外部探針是 haproxy、envoy 的 network（服務本身會開 socket）；程序內攻擊是 etcd、haproxy 的 `socket_inet`／`connect`。
+- Kubescape 的學習請求數（約 19,000）遠多於 SPO、SandSmith 的 50 次訓練。
+
 ## v0.8.1：18 支程式三輪
 
 凍結的 v0.8.1（`sandsmith version`；runtime 層用 seccomp user notification，Landlock 路徑在切換時注入；sha256 `768d762c…dcd`）。每輪重新錄製、匯出兩層、跑標準 suite（含程序內攻擊）；開發用的 5 支另外跑 extended suite。12 支重複試驗程式加 6 支 holdout（規則凍結後才第一次跑，沒有為它們調整）。正確性 4 個 job 平行跑，時間另外序列量（`bench/time_overhead.py`）。結果在 `output/repeat-v81/`、`output/holdout-v81/`，腳本 `output/rerun-scripts/experiments-v81.sh`。
