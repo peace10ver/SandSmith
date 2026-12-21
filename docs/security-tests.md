@@ -66,7 +66,6 @@ v0.8.4 修了 #5 的一個退步：v0.8.3 的錄製器把服務開始後**任何
   - v0.8.6：fork 不再經過 launcher。基底 filter 直接放行 clone；程序開始服務時，launcher 注入 Landlock 的同時注入一層只擋 fork 的 kernel filter（clone 缺少 CLONE_THREAD 回 EPERM，子程序繼承），Z3 驗證見 [filter-verification.md](filter-verification.md)。代價是服務中程序的 fork 由 kernel 拒絕，不再印 `SANDSMITH_RUNTIME_DENIED syscall=clone`；有 `--allow-from` 函式列出 clone 時仍由 launcher 判斷。gunicorn 5 分鐘壓測撐過 5,727 次 worker 重生：1,906 rps（unconfined 1,954）、socket 錯誤 0、壓完 0 失敗。
   
   仍經過 launcher 的只剩初始化中的程序呼叫沒錄到、也不在 RuntimeBase 的 syscall，以及 execve 和切換 syscall（accept 本來就可能回 EINTR，程式會處理）。
-- **stripped binary 不能用 `--allow-from`**：Ubuntu 套件的 redis-server 沒有符號，`rdbSaveBackground` 的呼叫鏈例外無法比對，BGSAVE 誤擋（redis-cve 的 14.29%）。
 - **JIT：W^X 對 JIT runtime 沒有保護效果，v0.8.4 起對它們放寬。** fastify（V8）、jetty（JVM code cache）服務時有同時可寫又可執行的記憶體，rabbitmq（Erlang JIT）把同一個 memfd 同時映射成可寫和可執行（18 支程式中只有這三支）。攻擊者把程式碼寫進這些區域就能執行，不需要新的可執行記憶體，W^X 只會擋到它們下一次編譯（jetty、rabbitmq 因此起不來）。launcher 第一次要拒絕某程序的可執行記憶體時先看 `/proc/PID/maps`：已有可寫的程式碼就放行並印 `SANDSMITH_WX_RELAXED`。沒有這種 mapping 的程序無法自己造一個（造需要可執行記憶體，會被拒絕），所以一般服務的 W^X 不變。
 
 ## 官方測試套件與長時間壓測
@@ -131,4 +130,4 @@ haproxy、gunicorn 的 rps 受限於後端 fixture。rps 只是同一台機器�
 
 最終版 binary 對 18 支程式加 CVE target 各跑一輪（錄製、匯出、標準 suite 與程序內攻擊，開發用 5 支加 extended）。結果在 `output/repeat-v83/`、`output/holdout-v83/`、`output/cve-v83/`，腳本 `output/rerun-scripts/experiments-v83.sh`。
 
-誤擋率、外部探針、程序內攻擊和 v0.8.1 三輪的結果相同：14 支 0%；postgres 33.33%（vacuum_checkpoint）、fastify 33.33%、jetty 和 rabbitmq 100%（W^X）；extended 的 nginx、redis 各 16.67%。MariaDB（修 #4）和 HAProxy（#5 第二版）都是 0%。新的 apache-cve 0%、redis-cve 14.29%（BGSAVE，見上）。
+誤擋率、外部探針、程序內攻擊和 v0.8.1 三輪的結果相同：14 支 0%；postgres 33.33%（vacuum_checkpoint）、fastify 33.33%、jetty 和 rabbitmq 100%（W^X）；extended 的 nginx、redis 各 16.67%。MariaDB（修 #4）和 HAProxy（#5 第二版）都是 0%。新的 apache-cve 0%、redis-cve 14.29%（BGSAVE）。當時以為是 Ubuntu 套件的 redis-server 沒有符號、`--allow-from` 比對不到，實際上呼叫鏈有比對到 `rdbSaveBackground`（符號由同一個 binary 的 `redis-check-rdb` 提供），被擋的是 `pipe`：這個版本開 child-info pipe 用 `pipe` 而不是 `pipe2`，`--allow-from` 清單只列了 `pipe2`。v0.8.4 起 `pipe` 在 RuntimeBase，v0.8.6 重錄後 redis-cve 0%（`output/cve-v86/`）。
