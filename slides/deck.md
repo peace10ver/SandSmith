@@ -20,19 +20,20 @@ section.title h1 { text-align: center; font-size: 34px; }
 </style>
 
 <!--
-大家好，我們是第九組，組員有許博智、黃冠穎、蔡正新。今天介紹的專題是 SandSmith：只要錄一次程式正常運作的樣子，就自動產生兩層 seccomp 與 Landlock 規則，在服務開始之後把權限收到最小，並且在 CI 裡把關每一次升級。
+（約 20 秒）大家好，我們是第九組。我們的專題是 SandSmith：錄一次程式正常運作的樣子，就自動產生 Linux 容器的最小權限規則，服務開始後收緊權限，並在每次改版的 PR 裡把關。
 -->
 
-
 ## Problem
-### After an RCE, today's container profiles still let the attacker do almost anything
+### seccomp profiles are either too loose to matter or too strict to survive an upgrade
 
 <!--
-先看問題。根據 CNCF 2024 年調查，80% 的組織已經在生產環境跑 Kubernetes；Red Hat 2024 年報告指出，將近九成的組織過去一年遇過容器或 Kubernetes 的資安事件，67% 因此延後部署，46% 因此損失營收或客戶。
+（約 1 分 30 秒）先講問題。82% 的容器使用者已經在生產環境跑 Kubernetes，Red Hat 調查也指出將近九成組織一年內遇過容器資安事件。
 
-我們關心的情境是：攻擊者已經透過 RCE 或路徑穿越進到一個正在服務的 worker，這時它還能叫 kernel 做什麼？左邊這張圖就是答案。Docker 預設允許 426 個 syscall；SPO、Kubescape 這類錄製工具大約 100 個，但這 100 個必須包含程式啟動時要用的 execve、socket、clone，而且整個服務期間都一直開著。
+最後一道防線是 seccomp，但它卡在兩難。太寬：Docker 預設允許 426 個 syscall，我們實測只擋下 20% 的攻擊；錄製工具像 SPO 大約 100 個，但啟動要用的 execve、socket 整個服務期間都開著，而且 seccomp 看不到路徑，擋不了讀 /etc/passwd。
 
-這就是第一個缺口：只有一層規則。第二個缺口是 seccomp 只看 syscall 名稱、看不到路徑，所以擋不了讀 /etc/passwd。第三個是升級時多出來的 syscall 沒有人審查。我們的目標客群是在 Kubernetes 上跑 C、C++、Go、Python 服務的平台與 DevSecOps 團隊。
+太嚴：漏一個 syscall，升級就壞。真實案例是 Debian 升級後 glibc 改用 clone3，被舊規則擋下，Python 服務起不來，團隊只好把 seccomp 關掉。我們調查 10 個公開案例，結案中位數 7 天。
+
+而且沒有人在 PR 階段審查這次改版多要了什麼權限。我們的目標是 Kubernetes 上的平台團隊和 DevSecOps 團隊。
 -->
 
 <style scoped>
@@ -43,27 +44,27 @@ section.title h1 { text-align: center; font-size: 34px; }
 <!-- _layout: "a b c d" "e e f f" / 1.15fr 1.15fr 1fr 1fr middle -->
 
 ::: a
-<p class="stat">80%</p>
+<p class="stat">82%</p>
 
-of orgs run Kubernetes in production[^cncf]
+of container users run Kubernetes in production[^cncf]
 :::
 
 ::: b
 <p class="stat">~9 / 10</p>
 
-had a container / K8s security incident in 12 months[^rh]
+orgs had a container / K8s security incident in a year[^rh]
 :::
 
 ::: c
-<p class="stat">67%</p>
+<p class="stat">20%</p>
 
-delayed deployments over container security[^rh]
+of our attack probes stopped by Docker's default profile
 :::
 
 ::: d
-<p class="stat">46%</p>
+<p class="stat">7 days</p>
 
-lost revenue or customers after an incident[^rh]
+median to close a seccomp upgrade-breakage issue (10 public cases)[^issues]
 :::
 
 ::: e middle
@@ -71,27 +72,24 @@ lost revenue or customers after an incident[^rh]
 :::
 
 ::: f middle
-**Three gaps in today's seccomp profiles**
+1. **Too loose**: one layer keeps startup syscalls (`execve`, `socket` …) open **while serving**; no file paths, so `/etc/passwd` is readable
+2. **Too strict**: one missing syscall breaks an upgrade: glibc's `clone3` → "can't start new thread" → team **turns seccomp off**
+3. **No review**: nobody sees which syscall a release adds
 
-1. **One layer**: startup needs `execve`, `socket`, `clone` …, so the profile keeps them open **while serving**
-2. **No paths**: seccomp cannot stop reading `/etc/passwd`
-3. **No review**: upgrades add syscalls silently
-
-**Who**: platform / DevSecOps teams running C, C++, Go, Python services on Kubernetes
+**Who**: platform / SRE and DevSecOps teams on Kubernetes with CI/CD
 :::
 
-[^cncf]: CNCF Annual Survey 2024, cncf.io/reports/cncf-annual-survey-2024
-[^rh]: Red Hat, The State of Kubernetes Security Report 2024 (600 respondents)
+[^cncf]: CNCF Annual Cloud Native Survey 2025
+[^rh]: Red Hat, State of Kubernetes Security Report 2024
+[^issues]: moby#42680 (clone3), docker-nginx#1059, official-images#16829, moby#43595 … issue close time, not downtime
 
 ## Solution
 ### Record once → two layers of rules → enforce at serving time → gate every PR
 
 <!--
-我們的解法是一條流程。第一步 record：用 ptrace 一邊跑正常的訓練流量，一邊記下每個 syscall、它屬於啟動還是服務階段、呼叫堆疊，以及碰到的路徑和 port。第二步 explain：用 DWARF 除錯資訊把每個 syscall 對應到原始碼的檔案和行號。第三步 export：產生兩層規則，外層是標準的 OCI seccomp JSON，涵蓋啟動和服務；內層是服務期間的白名單，加上 W^X 和 Landlock 的路徑與 port 規則。
+（約 1 分鐘）解法是一條流程。第一步 record，用 ptrace 跑正常的測試流量，記下每個 syscall、屬於啟動還是服務階段、呼叫堆疊和路徑。第二步 explain，用 DWARF 把 syscall 對應到原始碼行號。第三步 export 產生兩層規則：外層是標準 OCI seccomp，內層是服務期間的最小白名單加上 Landlock 路徑與 port。第四步 run 在 pod 裡套用。
 
-第四步 sandsmith run 在 pod 裡套用這兩層。第五步 diff 做成 GitHub Action，每個 PR 比較前後兩次錄製，多了 syscall 就讓 check 失敗並指出原始碼行號，例如 watchdog.c 第 31 行多了 socket。
-
-前面三個缺口分別對應：兩階段、Landlock、PR 把關。而且所有規則都是錄製自動產生，不用手寫。
+第五步是 CI：每個 PR 重新錄製並比較，多了 syscall 就讓 check 失敗，例如 Redis 升級多了 prctl，直接指到 bio.c 第 159 行；審核者加 label 才放行。三個問題分別對應：兩階段、Landlock、PR 把關。
 -->
 
 <!-- _layout: middle -->
@@ -101,13 +99,13 @@ digraph G {
   rankdir=LR; nodesep=0.3; ranksep=0.5;
   node [shape=box, style="rounded,filled", fillcolor="#f2f6fc", color="#9fb6d8", fontname="Times New Roman", fontsize=15, margin="0.15,0.08"];
   edge [color="#666666", fontname="Times New Roman", fontsize=12];
-  rec [label="① record\nyour service + its training workload\n(ptrace: syscalls, phase, stacks,\npaths, ports)", fillcolor="#ffffff"];
-  exp [label="② explain\nDWARF / CFI\n→ file:line"];
+  rec [label="① record\nyour service + its test workload\n(ptrace: syscalls, phase, stacks,\npaths, ports)", fillcolor="#ffffff"];
+  exp [label="② explain\nDWARF / Go PCLN\n→ file:line"];
   c   [label="Container layer\nstandard OCI seccomp JSON\n(startup ∪ serving)", fillcolor="#e3efff"];
   r   [label="Runtime layer\nserving allowlist + W^X\n+ Landlock paths / ports", fillcolor="#e3efff"];
   run [label="④ sandsmith run\nlauncher in the pod", fillcolor="#257de0", fontcolor="white", color="#257de0"];
   ci  [label="⑤ sandsmith diff\nGitHub Action on every PR", fillcolor="#fff4e5", color="#f2a600"];
-  pr  [label="PR fails: +socket\nwatchdog.c:31", shape=note, fillcolor="#ffffff", color="#f2a600"];
+  pr  [label="PR blocked until labelled:\n+prctl  bio.c:159\n(Redis 5.0.7 → 6.0.20)", shape=note, fillcolor="#ffffff", color="#f2a600"];
   rec -> exp;
   exp -> c [label="③ export"]; exp -> r [label="③ export"];
   c -> run; r -> run;
@@ -115,18 +113,16 @@ digraph G {
 }
 ```
 
-- Gap ① → **two phases**: loose while starting, tight once serving. Gap ② → **Landlock** paths. Gap ③ → a **PR check that names the source line**.
+- Too loose → **two phases** + **Landlock** paths. Too strict / no review → **PR diff with the source line**, approved by a `syscall-change-approved` label.
 - Every rule is generated from the recording; nothing is hand-written.
 
 ## Solution
 ### How `sandsmith run` switches to the tight layer, and what it then blocks
 
 <!--
-這頁說明 run 怎麼切換。每個 syscall 先經過 kernel 裡的 BPF filter，這個 filter 用 Z3 驗證過；在服務白名單上的直接全速執行，其他的才透過 seccomp user notification 交給 launcher。
+（約 1 分鐘）這頁是執行期怎麼切換。每個 syscall 先過 kernel 裡的 BPF filter，這個 filter 用 Z3 驗證過；在白名單上的直接執行，沒有額外開銷，其他的交給 launcher。launcher 看程序的階段：啟動中放行；第一次 accept4、開始服務的那一刻，對每個執行緒注入 Landlock 和 fork filter；之後白名單外的 syscall 一律 EPERM。
 
-launcher 看這個程序目前的階段：還在啟動就放行；第一次呼叫 accept4、也就是開始服務的那一刻，launcher 對每個執行緒注入 Landlock 和擋 fork 的 filter；之後白名單外的 syscall 一律回 EPERM。
-
-下面的表是服務期間各層擋什麼：白名單擋 execve、ptrace、mount 等，對應 RCE 開 shell 或反向連線；W^X 和 fork filter 擋 shellcode 和 io.popen；Landlock 擋服務期間沒用過的檔案和 port，例如 CVE-2021-41773 讀 /etc/passwd。
+下面的表是服務期間各層擋什麼：白名單擋開 shell 和反向連線，W^X 和 fork filter 擋 shellcode 和 popen，Landlock 擋讀 /etc/passwd。
 -->
 
 <style scoped>table { font-size: 15px !important; }</style>
@@ -140,7 +136,7 @@ digraph G {
   edge [color="#666666", fontname="Times New Roman", fontsize=12];
   sc  [label="worker calls\na syscall", fillcolor="#ffffff"];
   bpf [label="in-kernel filter\n(Z3-verified)", shape=diamond, fillcolor="#e3efff", margin="0.02,0.02"];
-  ok  [label="run at full speed", fillcolor="#e6f4ea", color="#7bbf8a"];
+  ok  [label="run directly\n(no overhead)", fillcolor="#e6f4ea", color="#7bbf8a"];
   ln  [label="launcher\n(seccomp user notification)"];
   ph  [label="phase?", shape=diamond, margin="0.02,0.02"];
   init[label="allow\n(startup)", fillcolor="#e6f4ea", color="#7bbf8a"];
@@ -158,47 +154,38 @@ digraph G {
 
 | Once serving | Blocks | Real attack it stops |
 | :-- | :-- | :-- |
-| Serving allowlist (seccomp) | `execve`, `ptrace`, `mount`, `bpf`, new `socket` families | RCE spawning `/bin/sh`, reverse shell |
+| Serving allowlist (seccomp) | `execve`, `ptrace`, `mount`, `bpf`, unrecorded `socket` types | RCE spawning `/bin/sh`, reverse shell |
 | W^X + fork filter | new executable memory, `fork` | shellcode, `io.popen("id")` |
 | Landlock paths / ports | files and TCP ports never used while serving | CVE-2021-41773 reading `/etc/passwd` |
 
 ## Solution
-### vs. competitors: the only tool that tightens after startup and reviews each PR
+### vs. competitors: nobody else combines PR review with serving-time least privilege
 
 <!--
-和競品比較。Docker 預設、SPO、Kubescape／ARMO、Inspektor Gadget、KubeArmor 大多都能從錄製產生規則，KubeArmor 也能限制路徑。但是區分啟動與服務兩階段、CI 上附原始碼行號的 diff、W^X 與依呼叫位置放行，以及用 Z3 驗證 filter，目前只有 SandSmith 有。
-
-我們也誠實列出弱點：還沒有 Kubernetes operator 和管理介面，成熟度是原型。所以我們的定位是補上它們缺少的服務期間那一層，未來輸出 SPO 的 CRD 跟它們整合，而不是取代。學術上 SPEAKER 和 Temporal System Call Specialization 有類似概念，但都停在研究原型。
+（約 1 分鐘）和競品比較。SPO 和 Kubescape 能錄製產生規則，但只有一層、也沒有原始碼歸因；KubeArmor 能限制路徑，但不分階段；Aqua、Sysdig、Tetragon 是執行期偵測；Harden-Runner 保護的是 CI runner 本身；Capslock 是 Go 的靜態能力分析。在應用層做 syscall 的 PR 審查加上原始碼行號，同時在服務期間收緊權限，目前沒有工具同時做到。我們也誠實標出弱點：沒有 Kubernetes operator、還是新專案，所以定位是和 SPO 生態整合，而不是取代。
 -->
 
-<style scoped>table { font-size: 15px !important; }</style>
+<style scoped>table { font-size: 14px !important; } td, th { padding: 3px 5px !important; }</style>
 
 <!-- _layout: middle -->
 
-<style scoped>td, th { padding: 3px 6px !important; }</style>
-
-| | Docker default | SPO | Kubescape / ARMO | Inspektor Gadget | KubeArmor | **SandSmith** |
-| :-- | :-: | :-: | :-: | :-: | :-: | :-: |
-| Profile from recording | — | yes | yes | yes | yes | **yes** |
-| Startup vs serving phases | — | — | — | — | — | **yes** |
-| Restricts file paths | — | — | — | — | yes | **yes** |
-| CI diff with source lines | — | — | — | — | — | **yes** |
-| W^X, per-call-site allow, Z3-verified filter | — | — | — | — | — | **yes** |
-| Kubernetes operator / fleet UI | built-in | yes | yes | yes | yes | not yet |
-| Maturity | default everywhere | Kubernetes SIG | CNCF | CNCF | CNCF | prototype |
+| | Docker default | SPO | Kubescape / ARMO | KubeArmor | Aqua / Sysdig / Tetragon | Harden-Runner | Capslock | **SandSmith** |
+| :-- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
+| Main strength | default profile | K8s profile mgmt | auto-learned profile | LSM policies | runtime detection | CI network monitor | static capability analysis | **PR review + least privilege** |
+| PR diff with source line | — | — | — | — | — | — (not app level) | partial (Go only) | **yes (bio.c:159)** |
+| Startup vs serving phases | — | — | — | — | — | — | — | **yes** |
+| Restricts paths / ports | — | — | — | yes | detect only | network only | — | **yes (Landlock)** |
+| Kubernetes operator / UI | built-in | yes | yes | yes | yes | — | — | not yet |
+| Maturity | everywhere | K8s SIG | open source | CNCF | enterprise | commercial | Google | new project |
 
 > [!NOTE] Positioning
-> The others are mature platforms with one layer of rules. We add the missing serving-time layer and plan to plug into them (export SPO `SeccompProfile` CRDs) rather than replace them. Research precedents (SPEAKER 2017, Temporal Syscall Specialization, USENIX Sec. 2020) stayed prototypes.
+> Plug into the SPO ecosystem (export `SeccompProfile` CRDs) instead of replacing it. Research roots: SPEAKER (DIMVA 2017), Temporal Specialization (USENIX Sec. 2020), SysPart (CCS 2023).
 
 ## Market Size
-### A $3B market growing ~21% a year; we enter its $0.49B runtime slice through a free CI check
+### A $3B market growing ~21% a year; we enter through a free CI check
 
 <!--
-市場規模。根據 Mordor Intelligence，容器安全市場 2025 年約 30.6 億美元，2031 年 94.2 億，年成長約 21%，這是 TAM。我們實際切入的是其中的 Kubernetes runtime security，2025 年 4.9 億美元，2031 年 17.7 億，年成長約 24%，這是 SAM。
-
-SOM 是我們自己的假設，用兩種方式估：取 2031 年 SAM 的 1%，約 1,770 萬美元；或由下而上，500 個團隊、每年 3.6 萬美元，約等於 3,000 個節點、每節點每月 1 美元，也是 1,800 萬。
-
-進入市場分三步：先免費提供 CLI 和 GitHub Action，PR 檢查不會弄壞 production，導入阻力最低；再免費在 staging 和 production 啟用 runtime 防護；最後對大規模使用的團隊收費，提供集中管理、SPO CRD 匯出與稽核報告。
+（約 1 分鐘）市場規模。根據 Mordor Intelligence，容器安全市場 2025 年 30.6 億美元，2031 年 94.2 億，年成長約 21%，這是 TAM；其中 Kubernetes runtime security 是 4.9 億美元，這是我們的 SAM。SOM 我們用保守的切入情境：109 家 CNCF 終端使用者組織，每家 20 個席位，每席每月 16 美元，就算全部轉換也大約每年 42 萬美元，這是起點，不是上限。商業模式是 open core：CLI 和 GitHub Action 開源，先用不會弄壞 production 的 PR 檢查進入團隊，再收費提供組織級管理、觀察模式和稽核報表。
 -->
 
 <style scoped>table { font-size: 14.5px !important; }</style>
@@ -214,29 +201,25 @@ SOM 是我們自己的假設，用兩種方式估：取 2031 年 SAM 的 1%，�
 | :-- | --: | --: | --: |
 | **TAM** container security[^mcs] | $3.06B | $9.42B | 20.7% |
 | **SAM** Kubernetes runtime security[^mk8s] | $0.49B | $1.77B | 23.8% |
-| **SOM** our 2031 target | — | ~$18M | — |
+| **SOM** beachhead (our estimate) | — | ~$0.42M / yr | — |
 
-**SOM, two ways (our assumption)**: 1% of 2031 SAM = $17.7M; 500 teams × $36k / yr (≈ 3k nodes at $1 / node / month) = $18M
+**SOM**: 109 CNCF end-user orgs × 20 seats × $16 / month ≈ $418,560 / yr, if all convert: a starting point, not a ceiling
 
-**Go-to-market**
+**Open core go-to-market**
 
 1. Free CLI + GitHub Action: a PR check never breaks production → easy first step
 2. Free runtime enforcement in staging, then production
-3. Paid team / enterprise: fleet profile manager, SPO CRD export, audit reports
+3. Paid: org-level management, observe-only mode, audit reports
 :::
 
 [^mcs]: Mordor Intelligence, Container Security Market (2025 base year)
 [^mk8s]: Mordor Intelligence, Kubernetes Runtime Security Market (2025 base year)
 
 ## Feasibility
-### Built only on mainline Linux features, verified, and fast enough under load
+### Built only on mainline Linux features, formally verified, and fast enough under load
 
 <!--
-技術可行性。所有元件都只用主線 Linux 的功能：錄製用 ptrace，原始碼對應用 DWARF，runtime 層用 Linux 5.8 的 seccomp user notification，路徑和 port 用 Landlock，分別需要 5.13 和 6.7 以上。不需要 kernel module 或 eBPF agent，整個是一支靜態 Go 執行檔，直接當 pod 的命令執行。36 個 runtime filter 全部用 Z3 證明和白名單等價。
-
-右邊是效能：12 支服務用 wrk 壓 5 分鐘，全部撐過，吞吐量是不設防時的 84% 到 105%。
-
-已知限制：訓練沒跑到的功能會被擋；JIT runtime 像 V8、JVM 無法套用 W^X；目前只支援 amd64。
+（約 50 秒）技術可行性。全部只用 Linux 原生功能：錄製用 ptrace，不需要 root 或 eBPF；執行期用 seccomp user notification 和 Landlock；整個是一支 Go 靜態執行檔。36 個 filter 全部用 Z3 證明和規格一致。右邊是 12 支服務壓測 5 分鐘，全部存活，吞吐量是不設防的 84% 到 105%。限制我們也列出來：沒錄到的功能會誤擋、目前只支援 amd64，而且還沒有真實使用者回饋。
 -->
 
 <style scoped>table { font-size: 14.5px !important; }</style>
@@ -246,29 +229,29 @@ SOM 是我們自己的假設，用兩種方式估：取 2031 年 SAM 的 1%，�
 ::: a
 | Piece | Technology | Linux |
 | :-- | :-- | :-- |
-| Recorder | ptrace | 5.3+ |
-| Source lines | DWARF CFI, Go pclntab | — |
+| Recorder | ptrace (no root, no eBPF) | 5.3+ |
+| Source lines | DWARF CFI, Go PCLN | — |
 | Runtime layer | seccomp user notification | 5.8+ |
 | Paths / ports | Landlock, injected per thread | 5.13+ / 6.7+ |
 | Verification | Z3 over the real BPF bytes | — |
 | Delivery | one static Go binary | — |
 
-- No kernel module, no eBPF agent; runs as the pod's command
-- **Z3: 36 / 36** runtime filters proven equal to the allowlist
-- **Known limits**: untrained routes stay blocked; JIT runtimes (V8, JVM) get no W^X; amd64 only
+- **Z3: 36 / 36** filters match their spec: no silent privilege growth
+- **Bottlenecks solved**: per-thread Landlock injection; `clone3` → ENOSYS so glibc falls back to checkable `clone`; W^X relaxed for JIT
+- **Limits**: untrained features get blocked; amd64 only; no user feedback yet
 :::
 
 ::: b
 ![](figures/throughput.svg)
 
-[wrk 4 threads × 64 connections, 5 min, v0.8.6]{.faint}
+[wrk 4 threads × 64 connections, 5 min, v0.8.6; rough single-run numbers]{.faint}
 :::
 
 ## PoC · Demo
 ### Live demo: the same exploits, before and after SandSmith
 
 <!--
-接下來播 demo 影片，大約三分鐘。流程分四步。第一步沒有防護時，用 curl 路徑穿越讀到 /etc/passwd，後門可以執行 id。第二步導入 SandSmith：record、explain、export。第三步用 sandsmith run 保護之後，同樣的路徑穿越回 403，後門的 fork 被拒絕，注入的 17 種入侵動作全部被擋，正常請求照樣回 200，左邊截圖就是這一段。第四步升級到 v2，diff 列出新增的 socket 和 sendto 以及行號。我們也在 Kubernetes 上用 k9s 做了有保護和沒保護的 nginx 對照。
+（約 3 分鐘，含影片）接下來播 demo 影片。第一步沒有防護時，路徑穿越讀到 /etc/passwd，後門能執行 id。第二步導入 SandSmith：record、explain、export。第三步保護之後，同樣的攻擊回 403、fork 被拒絕，17 種入侵動作全部被擋，正常請求照樣回 200。第四步升級到 v2，diff 指出新增的 socket 和 sendto 與行號。
 
 （播放影片）
 -->
@@ -297,82 +280,77 @@ digraph G {
 ::: c
 - Frame from step ③: traversal → **403**, backdoor → **fork: Operation not permitted**, every injected attack `errno=1` (EPERM), pages still served
 - Real terminals, every command really runs
-- Also on Kubernetes (k9s): protected vs unprotected nginx side by side
+- Also on Kubernetes (k9s): protected vs unprotected nginx, HTTP 200 throughout
 :::
-
 
 ## PoC · Results
 ### 18 real services: ~3× the attacks blocked, fewer features broken than SPO / Kubescape
 
 <!--
-接著是實驗數據。我們用 18 支真實服務、各兩個版本，其中 6 支在規則凍結後才第一次跑。每種方法都只用 50 次訓練請求錄製，再用 126 項沒錄過的功能測試、180 次外部攻擊探針，以及 17 種從服務 worker 內部發出的攻擊 syscall 來測，五種方法在同一場跑。
-
-結果：外部探針，競品擋 19% 到 39%，SandSmith 擋 97.8%；程序內攻擊，競品 32% 到 53%，SandSmith 93.3%，大約是三倍。誤擋方面，v0.8.3 是 12.7%，主要是 JIT runtime 和 W^X 衝突；v0.8.6 修正後降到 4.76%，低於 SPO 的 11.9% 和 Kubescape 的 15.9%。
-
-另外 Kubescape 用了大約 19,000 次請求學習，條件對它比較有利，SandSmith 仍然勝出。
+（約 1 分 15 秒）實驗數據。18 支真實服務、36 個版本，其中 6 支在規則凍結後才第一次測。每種方法都只用 50 次正常請求錄製，再用沒錄過的 126 項功能測試、180 次外部攻擊和 17 種程序內攻擊來測，五種方法同一場跑。外部攻擊競品擋 19% 到 39%，SandSmith 擋 97.8%；程序內攻擊競品最高 53%，SandSmith 93.3%，大約三倍。誤擋在 v0.8.3 是 12.7%，主要來自 JIT 服務；v0.8.7 降到 4.76%，低於 SPO 和 Kubescape。Kubescape 學了約 19,000 次請求，條件對它有利，SandSmith 仍然勝出。
 -->
 
 <!-- _layout: middle -->
 
 ![](figures/compare.svg)
 
-- **Setup**: 18 services × 2 versions (nginx, redis, postgres, etcd, envoy …), 6 held out until rules were frozen; 50 training requests; then **126 unseen feature tests, 180 attack probes, 17 in-process attack syscalls**, all five methods in the same run.
+- **Setup**: 18 services × 2 versions (nginx, redis, postgres, etcd, envoy …), 6 held out until rules were frozen; 50 training requests; then **126 unseen feature tests, 180 attack probes, 17 in-process attack syscalls**; same image, fresh container, UID 65534, all caps dropped.
 - Kubescape learned from ~19,000 requests (vs 50): the comparison favours it, and SandSmith still wins.
 
-[Data: docs/testing.md. Competitor rules are unchanged after v0.8.3, so their numbers carry over.]{.faint}
+[Data: docs/testing.md (output/compare18). Competitor rules are unchanged after v0.8.3, so their numbers carry over.]{.faint}
 
 ## PoC · Results
-### Real exploits and real test suites
+### Real exploits and real upgrade incidents
 
 <!--
-再來是真實漏洞和真實測試套件。用公開 exploit 測試：Apache CVE-2021-41773 和 42013 的路徑穿越讀 /etc/passwd，Docker 預設、SPO、Kubescape 全部被打穿，只有 SandSmith 用 Landlock 擋下，因為 seccomp 看不到路徑。mod_cgid RCE、Redis CVE-2022-0543 的 Lua 沙箱逃逸、PostgreSQL 的 COPY FROM PROGRAM，Docker 預設都被打穿，三種錄製工具都擋下。
+（約 1 分 15 秒）最後是真實案例。7 個公開 exploit：Apache 路徑穿越讀 /etc/passwd，Docker、SPO、Kubescape 全部被打穿，只有 SandSmith 用 Landlock 擋下；RCE 類的 mod_cgid、Redis Lua 逃逸、PostgreSQL COPY FROM PROGRAM 也全部擋下。
 
-左下是 Redis 自己的官方測試套件，共 1,956 項：SandSmith 只誤擋 52 項，大約 2.7%，SPO 是 354 項、Kubescape 375 項。
-
-我們也自己攻擊 SandSmith，找到 5 個繞過方式，例如 io_uring，全部修好並加進 CI 每次重跑。
+下面是 4 個真實的升級事故：clone3、pwritev2、fchmodat2、close_range。舊規則都會把新版擋壞，而 sandsmith diff 4 個全部抓到新增的 syscall，重新錄製後 4 個都恢復正常。另外 Redis 官方測試套件我們只誤擋 2.7%，競品約 18%；CI 裡 12 項自我攻擊測試全部擋下。
 -->
 
-<style scoped>table { font-size: 14px !important; }</style>
+<style scoped>table { font-size: 13.5px !important; }</style>
 
-<!-- _layout: "a a" "b c" / 1fr 1fr middle -->
+<!-- _layout: "a a" "b c" / 1.25fr 1fr middle -->
 
 ::: a
-| Public exploit | Docker default | SPO | Kubescape | **SandSmith** |
+| Public exploit (7 cases) | Docker default | SPO | Kubescape | **SandSmith** |
 | :-- | :-: | :-: | :-: | :-: |
 | Apache CVE-2021-41773 / 42013: path traversal → `/etc/passwd` | [owned]{.alert} | [owned]{.alert} | [owned]{.alert} | **blocked**{.best} |
-| Apache CVE-2021-41773 / 42013: mod_cgid RCE | [owned]{.alert} | blocked | blocked | **blocked** |
-| Redis CVE-2022-0543: Lua escape `io.popen("id")` | [owned]{.alert} | blocked | blocked | **blocked** |
-| PostgreSQL `COPY … FROM PROGRAM 'id'` | [owned]{.alert} | blocked | blocked | **blocked** |
+| Apache mod_cgid RCE · Redis CVE-2022-0543 Lua escape · PostgreSQL `COPY … FROM PROGRAM` | [owned]{.alert} | blocked | blocked | **blocked** |
 :::
 
 ::: b
-![](figures/redis_suite.svg)
+| Real upgrade incident | New syscall | Broke Docker / old learned profile | `sandsmith diff` |
+| :-- | :-- | :-: | :-: |
+| python bullseye → bookworm (moby#42680) | `clone3` … | yes / yes | **caught** |
+| nginx 1.31.2 → 1.31.3 alpine | `pwritev2` | yes / yes | **caught** |
+| alpine 3.19 → 3.20 tar | `fchmodat2` | yes / no | **caught** |
+| debian bullseye → 12.9 | `close_range` … | yes / no | **caught** |
 :::
 
 ::: c
 - **Only SandSmith stops the file read**: seccomp cannot see paths, Landlock can
-- **Redis's own test suite**: 52 / 1,956 broken vs 354 (SPO), 375 (Kubescape)
-- **Self-attack** found 5 bypasses in SandSmith (e.g. io_uring); all fixed and re-run in CI
+- **Upgrades: 4 / 4 caught**; re-recording fixes all 4
+- **Redis's own test suite**: 2.7% broken vs 18% (SPO), 19% (Kubescape)
+- **Self-attack**: 12 / 12 bypass tests blocked in CI (io_uring, `/proc/self/mem` …)
 :::
 
 ## Summary
 ### Where each rubric item is answered
 
 <!--
-最後對照評分項目做總結：問題在第 2 頁；解法在第 3 到 5 頁，包含和競品的比較；市場規模在第 6 頁；技術可行性在第 7 頁；PoC 的 demo 和實驗數據在第 8 到 10 頁；程式碼都在 GitHub 上，模組化、有 CI，README 有完整的重現指令。謝謝大家，歡迎提問。
+（約 30 秒）總結對照評分項目：問題在第 2 頁，解法和競品比較在第 3 到 5 頁，市場在第 6 頁，可行性在第 7 頁，demo 和實驗數據在第 8 到 10 頁，程式碼在 GitHub，有 CI 和完整 README。謝謝大家，歡迎提問。
 -->
 
-<style scoped>table { font-size: 15.5px !important; }</style>
+<style scoped>table { font-size: 15.5px !important; } td, th { padding: 4px 8px !important; }</style>
 
 <!-- _layout: middle -->
 
-<style scoped>td, th { padding: 4px 8px !important; }</style>
-
 | Rubric item | Slide | Key evidence |
 | :-- | :-: | :-- |
-| Problem | 2 | One-layer profiles keep startup syscalls open; seccomp cannot see paths; 9 / 10 orgs had an incident |
-| Solution | 3–5 | Two-phase seccomp + W^X + Landlock, CI diff with source lines; only tool with serving-time phases |
-| Market size | 6 | TAM $3.06B, SAM $0.49B (+23.8% / yr), SOM ~$18M two ways; free-CI-first go-to-market |
-| Feasibility | 7 | Mainline Linux only, Z3-verified filters, 84–105% throughput under 5-min load |
-| PoC demo & data | 8–10 | Live demo; 18 services: **97.8%** probes and **93.3%** in-process attacks blocked vs ≤ 53%; **4.76%** features broken vs 11.9–15.9%; only tool stopping CVE-2021-41773's file read |
-| PoC code | GitHub | Modular Go CLI, CI with self-attack job, README with reproduce commands |
+| Problem | 2 | Profiles are too loose (Docker stops 20%) or too strict (`clone3` broke upgrades, teams turned seccomp off); no PR review |
+| Solution | 3–5 | Two-phase seccomp + W^X + Landlock, PR diff with source lines; no competitor combines both |
+| Market size | 6 | TAM $3.06B, SAM $0.49B (+23.8% / yr), SOM beachhead ~$0.42M / yr; open core, free CI check first |
+| Feasibility | 7 | Mainline Linux only, Z3 36 / 36, 12 services survive 5-min load at 84–105% throughput |
+| PoC demo & data | 8–10 | Live demo; 18 services: **97.8%** probes, **93.3%** in-process attacks blocked vs ≤ 53%; **4.76%** broken; 7 / 7 exploits, 4 / 4 upgrade incidents |
+| PoC code | GitHub | Modular Go CLI, CI with 12 bypass tests, README with reproduce commands |

@@ -6,7 +6,7 @@
   <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
    <cc:Work>
     <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
-    <dc:date>2026-12-21T11:25:14.341043</dc:date>
+    <dc:date>2026-12-21T11:38:08.520903</dc:date>
     <dc:format>image/svg+xml</dc:format>
     <dc:creator>
      <cc:Agent>
@@ -44,12 +44,12 @@ z
     <g id="ytick_1">
      <g id="line2d_1">
       <defs>
-       <path id="m0f28dab5f3" d="M 0 0 
+       <path id="m4b2bcc53d9" d="M 0 0 
 L -3.5 0 
 " style="stroke: #666666; stroke-width: 0.8"/>
       </defs>
       <g>
-       <use xlink:href="#m0f28dab5f3" x="47.11625" y="173.52" style="fill: #666666; stroke: #666666; stroke-width: 0.8"/>
+       <use xlink:href="#m4b2bcc53d9" x="47.11625" y="173.52" style="fill: #666666; stroke: #666666; stroke-width: 0.8"/>
       </g>
      </g>
      <g id="text_1">
@@ -59,7 +59,7 @@ L -3.5 0
     <g id="ytick_2">
      <g id="line2d_2">
       <g>
-       <use xlink:href="#m0f28dab5f3" x="47.11625" y="138.87" style="fill: #666666; stroke: #666666; stroke-width: 0.8"/>
+       <use xlink:href="#m4b2bcc53d9" x="47.11625" y="138.87" style="fill: #666666; stroke: #666666; stroke-width: 0.8"/>
       </g>
      </g>
      <g id="text_2">
@@ -69,7 +69,7 @@ L -3.5 0
     <g id="ytick_3">
      <g id="line2d_3">
       <g>
-       <use xlink:href="#m0f28dab5f3" x="47.11625" y="104.22" style="fill: #666666; stroke: #666666; stroke-width: 0.8"/>
+       <use xlink:href="#m4b2bcc53d9" x="47.11625" y="104.22" style="fill: #666666; stroke: #666666; stroke-width: 0.8"/>
       </g>
      </g>
      <g id="text_3">
@@ -79,7 +79,7 @@ L -3.5 0
     <g id="ytick_4">
      <g id="line2d_4">
       <g>
-       <use xlink:href="#m0f28dab5f3" x="47.11625" y="69.57" style="fill: #666666; stroke: #666666; stroke-width: 0.8"/>
+       <use xlink:href="#m4b2bcc53d9" x="47.11625" y="69.57" style="fill: #666666; stroke: #666666; stroke-width: 0.8"/>
       </g>
      </g>
      <g id="text_4">
@@ -89,7 +89,7 @@ L -3.5 0
     <g id="ytick_5">
      <g id="line2d_5">
       <g>
-       <use xlink:href="#m0f28dab5f3" x="47.11625" y="34.92" style="fill: #666666; stroke: #666666; stroke-width: 0.8"/>
+       <use xlink:href="#m4b2bcc53d9" x="47.11625" y="34.92" style="fill: #666666; stroke: #666666; stroke-width: 0.8"/>
       </g>
      </g>
      <g id="text_5">
@@ -103,24 +103,24 @@ L -3.5 0
    <g id="line2d_6">
     <path d="M 47.11625 25.911 
 L 303.79625 25.911 
-" clip-path="url(#p931b5f2f03)" style="fill: none; stroke: #a3a3a3; stroke-width: 2; stroke-linecap: square"/>
+" clip-path="url(#p11de5c111e)" style="fill: none; stroke: #a3a3a3; stroke-width: 2; stroke-linecap: square"/>
    </g>
    <g id="line2d_7">
     <path d="M 47.11625 138.87 
 L 303.79625 138.87 
-" clip-path="url(#p931b5f2f03)" style="fill: none; stroke-dasharray: 8,4; stroke-dashoffset: 0; stroke: #a3a3a3; stroke-width: 2"/>
+" clip-path="url(#p11de5c111e)" style="fill: none; stroke-dasharray: 8,4; stroke-dashoffset: 0; stroke: #a3a3a3; stroke-width: 2"/>
    </g>
    <g id="line2d_8">
     <path d="M 47.11625 123.2775 
 L 149.78825 123.2775 
 L 149.78825 154.4625 
 L 303.79625 154.4625 
-" clip-path="url(#p931b5f2f03)" style="fill: none; stroke: #257de0; stroke-width: 2.5; stroke-linecap: square"/>
+" clip-path="url(#p11de5c111e)" style="fill: none; stroke: #257de0; stroke-width: 2.5; stroke-linecap: square"/>
    </g>
    <g id="line2d_9">
     <path d="M 149.78825 173.52 
 L 149.78825 7.2 
-" clip-path="url(#p931b5f2f03)" style="fill: none; stroke-dasharray: 0.8,1.32; stroke-dashoffset: 0; stroke: #666666; stroke-width: 0.8"/>
+" clip-path="url(#p11de5c111e)" style="fill: none; stroke-dasharray: 0.8,1.32; stroke-dashoffset: 0; stroke: #666666; stroke-width: 0.8"/>
    </g>
    <g id="patch_3">
     <path d="M 47.11625 173.52 
@@ -159,7 +159,7 @@ L 303.79625 173.52
   </g>
  </g>
  <defs>
-  <clipPath id="p931b5f2f03">
+  <clipPath id="p11de5c111e">
    <rect x="47.11625" y="7.2" width="256.68" height="166.32"/>
   </clipPath>
  </defs>

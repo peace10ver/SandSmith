@@ -66,8 +66,8 @@ ax.set_ylabel("allowed syscalls")
 save(fig, "privilege")
 
 # 2. Same-run comparison, 18 apps / 36 versions. docs/testing.md v0.8.3 and v0.8.4-v0.8.6.
-methods = ["Docker default", "SPO", "Kubescape-raw", "Kubescape-OCI", "SandSmith v0.8.3", "SandSmith v0.8.6"]
-hl = {"SandSmith v0.8.3", "SandSmith v0.8.6"}
+methods = ["Docker default", "SPO", "Kubescape-raw", "Kubescape-OCI", "SandSmith v0.8.3", "SandSmith v0.8.7"]
+hl = {"SandSmith v0.8.3", "SandSmith v0.8.7"}
 fig, axes = plt.subplots(1, 3, figsize=(9.6, 2.6), sharey=True)
 hbars(axes[0], methods, [20.00, 31.11, 38.89, 19.44, 97.78, 97.78],
       "External attack probes blocked ↑", hl=hl)
@@ -77,13 +77,6 @@ hbars(axes[2], methods, [0.0, 11.90, 15.87, 15.87, 12.70, 4.76],
       "Held-out features broken ↓", fmt="{:.2f}%", hl=hl, xmax=20)
 fig.subplots_adjust(wspace=0.08)
 save(fig, "compare")
-
-# 3. Redis's own Tcl test suite, 5.0.7 + 6.0.20 pooled (905 + 1051). docs/security-tests.md.
-fig, ax = plt.subplots(figsize=(4.2, 1.9))
-pooled = [0, (170 + 184) / 19.56, (180 + 195) / 19.56, (24 + 28) / 19.56]
-hbars(ax, ["Docker default", "SPO", "Kubescape", "SandSmith"], pooled,
-      "Official Redis tests broken (1,956 tests) ↓", hl={"SandSmith"}, xmax=20)
-save(fig, "redis_suite")
 
 # 4. 5-minute wrk load, v0.8.6 rules, rps(SandSmith) / rps(unconfined). docs/security-tests.md.
 load = {"nginx": (81306, 68183), "lighttpd": (68603, 60040), "prometheus": (63625, 54912),
@@ -97,7 +90,7 @@ hbars(ax, names[::-1], [100 * load[k][1] / load[k][0] for k in names[::-1]],
       hl=set(names), xmax=105)
 save(fig, "throughput")
 
-# 5. TAM / SAM / SOM, schematic (not to scale). Mordor Intelligence 2025; SOM is our assumption.
+# 5. TAM / SAM / SOM, schematic (not to scale). Mordor Intelligence 2025; SOM is the team's beachhead estimate.
 fig, ax = plt.subplots(figsize=(4.6, 3.4))
 for r, c, y in [(1.0, "#e3efff", 0), (0.62, "#a9cdf7", -0.38), (0.28, BLUE, -0.72)]:
     ax.add_patch(Circle((0, y), r, color=c, lw=0))
@@ -106,7 +99,7 @@ ax.text(0, 0.56, "container security, 2025 → 2031", ha="center", fontsize=10, 
 ax.text(0, -0.02, r"SAM  \$0.49B → \$1.77B", ha="center", fontsize=13, fontweight="bold")
 ax.text(0, -0.17, "Kubernetes runtime security", ha="center", fontsize=10, color=INK)
 ax.text(0, -0.70, "SOM", ha="center", fontsize=13, fontweight="bold", color="white")
-ax.text(0, -0.84, r"~\$18M", ha="center", fontsize=13, color="white")
+ax.text(0, -0.84, r"\$0.42M/yr", ha="center", fontsize=10, color="white")
 ax.set_xlim(-1.05, 1.05)
 ax.set_ylim(-1.05, 1.05)
 ax.set_aspect("equal")
